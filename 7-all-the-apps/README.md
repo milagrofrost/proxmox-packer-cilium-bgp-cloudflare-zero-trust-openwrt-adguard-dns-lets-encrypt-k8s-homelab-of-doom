@@ -5,3 +5,4 @@
 - I use an NFS server to store all my persistent volumes "10.10.101.210".  For directions on how to setup an NFS server, see the NFS section in the `6-extracurriculars` folder.
 - I've also included the helm chart that I used to create frontends for pods that automatically are listening on an SSL/HTTPS port.  Since Geteway-API does not do SSL Termination with SSL backends, you gotta have a workaround.  This helm chart will create the necessary resources to make that happen.
 - There's a template folder with the `template.yaml` to help deploy any new apps that you want to deploy.  Just copy the template and fill in the values that are #hashed out.  These are for simple deployments where one port and one persistent volume is needed.
+- [screenhub](screenhub/README.md) sends video, pictures, text, AI pictures and speech to the Roku TVs from Home Assistant. Its code and manifests are in [their own repo](https://github.com/milagrofrost/screen-hub).
