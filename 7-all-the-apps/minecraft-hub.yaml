@@ -1,0 +1,653 @@
+# Minecraft map hub: one Paper server with every saved map as a world (Multiverse).
+#
+# Before the first apply:
+#   - create /nfsshare/apps/minecraft-hub on the NFS server, owned by uid 1000
+#   - kubectl create namespace minecraft-hub
+#     kubectl -n minecraft-hub create secret generic rcon --from-literal=password=<random>
+#
+# Add a map: copy a Java Edition save (the folder holding level.dat) into
+# apps/minecraft-hub/maps on the share. The mapwatcher sidecar imports it and adds
+# it to the in-game list (/trigger maps). It never edits the folder you copied.
+# To remove a map: move its folder out of maps/, then delete its worlds with
+# /mv delete and its entry in maps-imported.json.
+# The maps folder must be writable by the share's group (chgrp, mode 2775).
+#
+# Build the plaza once (also protects it):
+#   kubectl -n minecraft-hub exec deploy/deploy -c mapwatcher -- python /scripts/build_hub.py
+#
+# Versions are pinned. To upgrade, back up the data first: worlds can't be downgraded.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: minecraft-hub
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: nfs-minecraft-hub
+  labels: {app: minecraft-hub}
+spec:
+  accessModes: [ReadWriteMany]
+  capacity: {storage: 2000Gi}
+  persistentVolumeReclaimPolicy: Retain
+  nfs: {server: 10.10.101.210, path: /nfsshare/apps/minecraft-hub}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: nfs, namespace: minecraft-hub}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  resources: {requests: {storage: 1Mi}}
+  volumeName: nfs-minecraft-hub
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service
+  namespace: minecraft-hub
+  labels: {app: minecraft-hub, service-type: internal}
+spec:
+  type: LoadBalancer
+  selector: {app: minecraft-hub}
+  ports:
+  - {name: minecraft, port: 25565, targetPort: 25565}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: mapwatcher, namespace: minecraft-hub}
+data:
+  mapwatcher.py: |
+    """Import maps dropped into /data/maps and keep the in-game map menu up to date.
+
+    The folders in /data/maps are only read, never changed. State is kept in
+    /data/maps-imported.json; delete a folder's entry there to import it again.
+    """
+    import glob
+    import gzip
+    import json
+    import math
+    import os
+    import re
+    import shutil
+    import socket
+    import struct
+    import time
+    import zipfile
+
+    DATA = "/data"
+    MAPS = f"{DATA}/maps"
+    STATE = f"{DATA}/maps-imported.json"
+    PACK = f"{DATA}/world/datapacks/hubmenu"
+    # (suffix, environment, folders that may hold this dimension inside a save)
+    DIMENSIONS = [
+        ("", "normal", ["dimensions/minecraft/overworld", "."]),
+        ("_nether", "nether", ["dimensions/minecraft/the_nether", "DIM-1"]),
+        ("_the_end", "the_end", ["dimensions/minecraft/the_end", "DIM1"]),
+    ]
+
+
+    def log(*args):
+        print(time.strftime("%F %T"), *args, flush=True)
+
+
+    def rcon(command):
+        def send(sock, ident, kind, body):
+            packet = struct.pack("<ii", ident, kind) + body.encode() + b"\0\0"
+            sock.sendall(struct.pack("<i", len(packet)) + packet)
+
+        def receive(stream):
+            size = struct.unpack("<i", stream.read(4))[0]
+            data = stream.read(size)
+            return struct.unpack("<i", data[:4])[0], data[8:-2].decode(errors="replace")
+
+        with socket.create_connection(("127.0.0.1", 25575), timeout=900) as sock:
+            stream = sock.makefile("rb")
+            send(sock, 1, 3, os.environ["RCON_PASSWORD"])
+            if receive(stream)[0] == -1:
+                raise RuntimeError("RCON login refused")
+            send(sock, 2, 2, command)
+            return re.sub("\x1b\\[[0-9;]*m|§.", "", receive(stream)[1])
+
+
+    def read_nbt(path):
+        with gzip.open(path) as f:
+            def number(fmt):
+                return struct.unpack(">" + fmt, f.read(struct.calcsize(fmt)))[0]
+
+            def text():
+                return f.read(number("H")).decode("utf-8", errors="replace")
+
+            def value(tag):
+                if tag in (1, 2, 3, 4, 5, 6):
+                    return number("bhiqfd"[tag - 1])
+                if tag == 7:
+                    return f.read(number("i"))
+                if tag == 8:
+                    return text()
+                if tag == 9:
+                    inner, count = number("b"), number("i")
+                    return [value(inner) for _ in range(count)]
+                if tag == 10:
+                    result = {}
+                    while inner := number("b"):
+                        key = text()
+                        result[key] = value(inner)
+                    return result
+                if tag in (11, 12):
+                    return [number("i" if tag == 11 else "q") for _ in range(number("i"))]
+                raise ValueError(f"unknown NBT tag {tag}")
+
+            root = number("b")
+            text()
+            return value(root)
+
+
+    def spawn_of(level_dat):
+        try:
+            data = read_nbt(level_dat)["Data"]
+            if "spawn" in data:
+                return data["spawn"]["pos"]
+            return [data["SpawnX"], data["SpawnY"], data["SpawnZ"]]
+        except Exception as error:
+            log("could not read spawn point:", error)
+            return None
+
+
+    def last_position(source):
+        """Where someone most recently stood in the overworld: a safer spawn than
+        the one in level.dat, which is often in mid-air or far from the builds."""
+        files = [os.path.join(source, d, n)
+                 for d in ("players/data", "playerdata")
+                 if os.path.isdir(os.path.join(source, d))
+                 for n in os.listdir(os.path.join(source, d)) if n.endswith(".dat")]
+        for path in sorted(files, key=os.path.getmtime, reverse=True):
+            try:
+                player = read_nbt(path)
+                if player.get("Dimension", 0) in (0, "minecraft:overworld"):
+                    return [math.floor(v) for v in player["Pos"]]
+            except Exception as error:
+                log("could not read", path, error)
+        return None
+
+
+    def server_info():
+        """version.json of the running server."""
+        jar = max(glob.glob(f"{DATA}/versions/*/*.jar"), key=os.path.getmtime)
+        with zipfile.ZipFile(jar) as z:
+            return json.loads(z.read("version.json"))
+
+
+    def server_data_version():
+        """The newest save format the running server can read."""
+        return server_info()["world_version"]
+
+
+    def check_version(level_dat):
+        """Refuse a save from a newer game, which the server cannot read."""
+        data = read_nbt(level_dat)["Data"]
+        if data.get("DataVersion", 0) > server_data_version():
+            name = data.get("Version", {}).get("Name", "a newer version")
+            raise RuntimeError(f"saved in Minecraft {name}, newer than the hub")
+
+
+    def signature(folder):
+        """Changes while a folder is still being copied in."""
+        count = size = 0
+        for root, _, files in os.walk(folder):
+            for name in files:
+                count += 1
+                size += os.path.getsize(os.path.join(root, name))
+        return [count, size]
+
+
+    def has_chunks(folder):
+        region = os.path.join(folder, "region")
+        return os.path.isdir(region) and any(n.endswith((".mca", ".mcr")) for n in os.listdir(region))
+
+
+    def load_state():
+        try:
+            with open(STATE) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+
+    def save_state(state):
+        with open(STATE + ".tmp", "w") as f:
+            json.dump(state, f, indent=2)
+        os.replace(STATE + ".tmp", STATE)
+
+
+    def free_name(folder, state):
+        base = re.sub(r"[^a-z0-9_]+", "_", folder.lower()).strip("_") or "map"
+        taken = {"world"} | {m.get("name") for m in state.values()}
+        name, n = base, 2
+        while name in taken or any(os.path.exists(f"{DATA}/{name}{s}") or
+                                   os.path.exists(f"{DATA}/world/dimensions/minecraft/{name}{s}")
+                                   for s, _, _ in DIMENSIONS):
+            name, n = f"{base}_{n}", n + 1
+        return name
+
+
+    def import_map(source, name):
+        check_version(f"{source}/level.dat")
+        worlds = []
+        spawn = last_position(source) or spawn_of(f"{source}/level.dat")
+        for suffix, environment, places in DIMENSIONS:
+            found = next((p for p in places if has_chunks(os.path.join(source, p))), None)
+            if not found:
+                continue
+            world = name + suffix
+            stage = f"{DATA}/{world}"
+            os.makedirs(stage)
+            shutil.copy(f"{source}/level.dat", stage)
+            # Keep the layout the save already has; the server migrates it on import.
+            target = os.path.normpath(os.path.join(stage, found))
+            for part in ("region", "entities", "poi", "data"):
+                src = os.path.join(source, found, part)
+                if os.path.isdir(src):
+                    shutil.copytree(src, os.path.join(target, part), dirs_exist_ok=True)
+            if found != "." and os.path.isdir(f"{source}/data"):
+                shutil.copytree(f"{source}/data", f"{stage}/data", dirs_exist_ok=True)
+            # The check expects an older folder layout than current saves have.
+            answer = rcon(f"mv import {world} {environment} --skip-folder-check")
+            log(answer.strip())
+            if "imported" not in answer:
+                shutil.rmtree(stage, ignore_errors=True)
+                raise RuntimeError(f"import of {world} failed, see the server log")
+            shutil.rmtree(stage, ignore_errors=True)  # leftovers of our own copy
+            worlds.append(world)
+            log(rcon(f"mv modify {world} set gamemode creative").strip())
+        if not worlds:
+            raise RuntimeError("no region files found")
+        if spawn and worlds[0] == name:
+            log(rcon(f"mv setspawn {name}:{spawn[0]},{spawn[1]},{spawn[2]} --unsafe").strip())
+        # One inventory per map, shared between its overworld, nether and end.
+        for command in (f"create-group {name}", f"add-worlds {name} {','.join(worlds)}",
+                        f"add-shares {name} all"):
+            log(rcon(f"mvinv {command}").strip())
+        return worlds
+
+
+    def write(path, content):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(content if isinstance(content, str) else json.dumps(content))
+
+
+    def build_menu(state):
+        buttons = [("Hub", "world")] + sorted(
+            (m["title"], m["name"]) for m in state.values() if m.get("worlds"))
+        dialog = {
+            "type": "minecraft:multi_action",
+            "title": "Maps",
+            "columns": 2,
+            "actions": [{"label": title,
+                         "action": {"type": "minecraft:run_command", "command": f"mv tp {world} --unsafe"}}
+                        for title, world in buttons],
+        }
+        hello = ["", {"text": "[Open map list]", "color": "green", "bold": True,
+                      "click_event": {"action": "run_command", "command": "/trigger maps"}},
+                 {"text": "  or type /trigger maps", "color": "gray"}]
+        functions = f"{PACK}/data/hub/function"
+        version = server_info()["pack_version"]
+        pack_format = [version["data_major"], version["data_minor"]]
+        write(f"{PACK}/pack.mcmeta", {"pack": {"description": "Map menu",
+                                               "min_format": pack_format, "max_format": pack_format}})
+        write(f"{functions}/load.mcfunction",
+              "scoreboard objectives add maps trigger\n"
+              "scoreboard objectives add hub_left minecraft.custom:minecraft.leave_game\n"
+              # A bar at the top of the screen, so the way back never scrolls away.
+              'bossbar add hub:help {"text":"Back to the hub: type /trigger maps"}\n'
+              "bossbar set hub:help color green\n"
+              "bossbar set hub:help max 1\n"
+              "bossbar set hub:help value 1\n")
+        write(f"{functions}/tick.mcfunction",
+              "scoreboard players enable @a maps\n"
+              "execute as @a[scores={maps=1..}] run function hub:menu\n"
+              "tag @a[scores={hub_left=1..}] remove hub_hello\n"
+              "scoreboard players reset @a[scores={hub_left=1..}] hub_left\n"
+              f"tellraw @a[tag=!hub_hello] {json.dumps(hello)}\n"
+              "tag @a[tag=!hub_hello] add hub_hello\n"
+              # The hub is the main overworld; every other map is its own dimension.
+              "tag @a add hub_away\n"
+              "execute as @a at @s if dimension minecraft:overworld run tag @s remove hub_away\n"
+              "bossbar set hub:help players @a[tag=hub_away]\n")
+        write(f"{functions}/menu.mcfunction",
+              "scoreboard players set @s maps 0\n"
+              f"dialog show @s {json.dumps(dialog)}\n")
+        for tag in ("load", "tick"):
+            write(f"{PACK}/data/minecraft/tags/function/{tag}.json", {"values": [f"hub:{tag}"]})
+        rcon("minecraft:reload")
+        log("menu lists:", ", ".join(title for title, _ in buttons))
+
+
+    def main():
+        os.makedirs(MAPS, exist_ok=True)
+        while True:
+            try:
+                rcon("list")
+                break
+            except OSError:
+                time.sleep(5)
+        build_menu(load_state())
+        log(rcon("mv modify world set gamemode creative").strip())
+        log(rcon("mv modify world set difficulty peaceful").strip())
+        seen = {}
+        while True:
+            try:
+                state = load_state()
+                for folder in sorted(os.listdir(MAPS)):
+                    source = f"{MAPS}/{folder}"
+                    if not os.path.isfile(f"{source}/level.dat"):
+                        continue
+                    # The server version is included so an upgrade retries refused maps.
+                    current = signature(source) + [server_data_version()]
+                    entry = state.get(folder)
+                    if entry and (entry.get("worlds") or entry.get("signature") == current):
+                        continue  # done, or failed and unchanged
+                    if seen.get(folder) != current:
+                        seen[folder] = current  # wait until the copy stops growing
+                        continue
+                    name = free_name(folder, state)
+                    log(f"importing '{folder}' as '{name}'")
+                    entry = {"name": name, "title": folder, "signature": current}
+                    try:
+                        entry["worlds"] = import_map(source, name)
+                    except Exception as error:
+                        log(f"FAILED '{folder}': {error}")
+                        entry["error"] = str(error)
+                    state[folder] = entry
+                    save_state(state)
+                    build_menu(state)
+            except Exception as error:
+                log("error:", error)
+            time.sleep(30)
+
+
+    if __name__ == "__main__":
+        main()
+  build_hub.py: |
+    """Build the hub plaza in the flat "world" map. Safe to run again (rebuilds it).
+
+    Run inside the mapwatcher container: python /scripts/build_hub.py
+    Add "protect" to only set up the WorldGuard protection around the plaza.
+    The ground is grass at y=-61; players stand at y=-60. North is -z.
+    """
+    import json
+    import math
+    import re
+    import sys
+
+    sys.path.insert(0, "/scripts")
+    from mapwatcher import rcon
+
+    FLOOR, Y, R = -61, -60, 18
+    problems = []
+
+
+    def run(command):
+        answer = rcon(f"execute in minecraft:overworld run {command}")
+        if any(word in answer for word in ("Unknown", "Incorrect", "Expected", "Invalid",
+                                           "<--[HERE]", "not loaded", "Failed")):
+            problems.append(f"{command} -> {answer.strip()}")
+        return answer.strip()
+
+
+    def block(x, y, z, what):
+        run(f"setblock {x} {y} {z} minecraft:{what}")
+
+
+    def fill(x1, y1, z1, x2, y2, z2, what):
+        run(f"fill {x1} {y1} {z1} {x2} {y2} {z2} minecraft:{what}")
+
+
+    def sign(x, y, z, lines, kind="oak_sign[rotation=8]", click=None):
+        """A waxed, glowing sign. With click, right-clicking it runs that command."""
+        messages = [{"text": line} for line in lines]
+        if click:
+            messages[0]["click_event"] = {"action": "run_command", "command": click}
+        block(x, y, z, f"{kind}{{front_text:{{messages:{json.dumps(messages)},"
+                       "has_glowing_text:1b,color:\"black\"},is_waxed:1b}")
+
+
+    def floor():
+        """A round stone plaza with a border ring and four light paths."""
+        for x in range(-R, R + 1):
+            for z in range(-R, R + 1):
+                d = math.hypot(x, z)
+                if d > R + 0.4:
+                    continue
+                if d > R - 0.8:
+                    what = "polished_deepslate"
+                elif abs(x) <= 2 or abs(z) <= 2:
+                    what = "smooth_quartz" if abs(x) == 2 or abs(z) == 2 else "calcite"
+                elif 6.5 < d < 7.6:
+                    what = "chiseled_stone_bricks"
+                else:
+                    what = "polished_andesite" if (x + z) % 2 else "stone_bricks"
+                block(x, FLOOR, z, what)
+
+
+    def fountain():
+        for x in range(-4, 5):
+            for z in range(-4, 5):
+                d = math.hypot(x, z)
+                if 3.0 < d <= 4.2:
+                    block(x, Y, z, "smooth_quartz")
+                elif d <= 3.0:
+                    block(x, FLOOR, z, "prismarine_bricks")
+                    block(x, Y, z, "water")
+        fill(0, Y, 0, 0, Y + 2, 0, "quartz_pillar")
+        block(0, Y + 3, 0, "sea_lantern")
+        block(0, Y + 4, 0, "end_rod[facing=up]")
+
+
+    def garden(sx, sz):
+        """One flower bed with a cherry tree in each corner of the plaza."""
+        cx, cz = 10 * sx, 10 * sz
+        flowers = ["poppy", "dandelion", "cornflower", "allium", "oxeye_daisy", "pink_tulip"]
+        for dx in range(-3, 4):
+            for dz in range(-3, 4):
+                x, z = cx + dx, cz + dz
+                if max(abs(dx), abs(dz)) == 3:
+                    block(x, Y, z, "azalea_leaves[persistent=true]")
+                else:
+                    block(x, FLOOR, z, "grass_block")
+                    block(x, Y, z, flowers[(x * 3 + z * 5) % len(flowers)])
+        fill(cx, Y, cz, cx, Y + 3, cz, "cherry_log")
+        for dy, size in ((3, 2), (4, 3), (5, 2), (6, 1)):
+            for dx in range(-size, size + 1):
+                for dz in range(-size, size + 1):
+                    if abs(dx) + abs(dz) <= size + 1 and (dx or dz or dy > 3):
+                        block(cx + dx, Y + dy, cz + dz, "cherry_leaves[persistent=true]")
+
+
+    def lamp(x, z):
+        fill(x, Y, z, x, Y + 2, z, "dark_oak_fence")
+        block(x, Y + 3, z, "lantern")
+
+
+    def arch():
+        """The entrance, on the north side."""
+        z = -15
+        for x in (-4, 4):
+            fill(x, Y, z, x, Y + 4, z, "stripped_cherry_log")
+        fill(-4, Y + 5, z, 4, Y + 5, z, "stripped_cherry_log[axis=x]")
+        fill(-3, Y + 6, z, 3, Y + 6, z, "cherry_slab")
+        for x in (-2, 2):
+            block(x, Y + 4, z, "lantern[hanging=true]")
+        sign(0, Y + 5, z - 1, ["", "* MAP HUB *", "Welcome!", ""],
+             "cherry_wall_sign[facing=north]")
+
+
+    def board():
+        """The instruction wall, on the south side, facing the entrance."""
+        z = 14
+        fill(-7, Y, z, 7, Y + 4, z, "stripped_spruce_log[axis=x]")
+        for x in (-8, 8):
+            fill(x, Y, z, x, Y + 5, z, "spruce_log")
+            block(x, Y + 6, z, "lantern")
+        fill(-7, Y + 5, z, 7, Y + 5, z, "spruce_slab")
+        fill(-7, Y + 4, z - 1, 7, Y + 4, z - 1, "spruce_slab[type=top]")
+        wall = "oak_wall_sign[facing=north]"
+        sign(0, Y + 3, z - 1, ["", "HOW TO PLAY", "read below", ""], wall)
+        notes = {
+            5: ["1. PICK A MAP", "Click the GREEN", "sign by the path", "or /trigger maps"],
+            3: ["2. TRAVEL", "Click a map name", "in the list, then", "say yes if asked"],
+            1: ["3. COME BACK", "Open the list", "again and", "choose Hub"],
+            -1: ["4. YOUR STUFF", "Every map keeps", "its own", "inventory"],
+            -3: ["5. NEW MAPS", "Copy the folder", "with level.dat", "into hub maps"],
+            -5: ["6. NEW FRIEND?", "Only ops can", "travel. Ask an", "op to /op you"],
+        }
+        # The viewer looks south, so +x is on their left: note 1 reads first.
+        for x, lines in notes.items():
+            sign(x, Y + 2, z - 1, lines, wall)
+
+
+    def map_kiosk(x, z):
+        """A clickable sign that opens the map list."""
+        block(x, FLOOR, z, "emerald_block")
+        sign(x, Y, z, ["[ OPEN MAPS ]", "right-click", "this sign", ""],
+             "warped_sign[rotation=8]", click="trigger maps")
+        rcon_target = f"{x} {Y} {z}"
+        run(f"data modify block {rcon_target} front_text.color set value \"lime\"")
+        # Without this the game refuses the click ("Click actions are disabled").
+        run(f"data merge block {rcon_target} {{allow_op_features:1b}}")
+
+
+    def daylight():
+        for rule, value in (("advance_time", "false"), ("advance_weather", "false"),
+                            ("spawn_mobs", "false"), ("respawn_radius", "0")):
+            print(run(f"gamerule {rule} {value}"))
+        print(run("time set noon"))
+        print(run("weather clear"))
+
+
+    def protect():
+        """Nobody, ops included, can change the plaza, 20 blocks up and down."""
+        base = "/data/plugins/WorldGuard"
+        with open(f"{base}/config.yml") as f:
+            config = f.read()
+        for key, value in (("high-frequency-flags", "true"),
+                           ("protect-against-liquid-flow", "true"),
+                           ("op-permissions", "false")):
+            config = re.sub(rf"\b{key}: (true|false)", f"{key}: {value}", config)
+        with open(f"{base}/config.yml", "w") as f:
+            f.write(config)
+        deny = ["block-place", "block-break", "water-flow", "lava-flow", "lava-fire",
+                "fire-spread", "lighter", "tnt", "creeper-explosion", "other-explosion",
+                "ghast-fireball", "pistons", "enderman-grief", "snow-fall", "ice-form"]
+        flags = "".join(f"            {flag}: deny\n" for flag in deny)
+        with open(f"{base}/worlds/world/regions.yml", "w") as f:
+            f.write(f"""regions:
+        hub:
+            type: cuboid
+            priority: 10
+            min: {{x: {-R - 1}, y: -64, z: {-R - 1}}}
+            max: {{x: {R + 1}, y: {FLOOR + 20}, z: {R + 1}}}
+            members: {{}}
+            owners: {{}}
+            flags:
+    {flags}            use: allow
+                interact: allow
+    """)
+        rcon("wg reload")
+        rcon("rg load -w world")
+        print("plaza protected")
+
+
+    def main():
+        run("forceload add -32 -32 31 31")
+        fill(-R - 1, Y, -R - 1, R + 1, Y + 9, R + 1, "air")
+        floor()
+        fountain()
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                garden(sx, sz)
+        for x, z in ((-3, -11), (3, -11), (-3, -5), (3, -5), (-12, -3), (-12, 3),
+                     (12, -3), (12, 3), (-3, 7), (3, 7)):
+            lamp(x, z)
+        arch()
+        board()
+        map_kiosk(2, -9)
+        map_kiosk(-2, -9)
+        daylight()
+        print(run("setworldspawn 0 -60 -12 0 0"))
+        print(rcon("mv setspawn world:0,-60,-12,0,0"))
+        run("forceload remove all")
+        rcon("save-all flush")
+        protect()
+        print(f"{len(problems)} problem(s)")
+        for problem in problems[:15]:
+            print(problem)
+
+
+    if __name__ == "__main__":
+        protect() if sys.argv[1:] == ["protect"] else main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy
+  namespace: minecraft-hub
+  labels: {app: minecraft-hub}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: minecraft-hub}
+  template:
+    metadata:
+      labels: {app: minecraft-hub}
+    spec:
+      terminationGracePeriodSeconds: 90
+      containers:
+      - name: server
+        image: docker.io/itzg/minecraft-server@sha256:f9553fde1405edf648d3a92d5f45d314232d2dbb4c535350f9925affe471e088
+        env:
+        - {name: EULA, value: "TRUE"}
+        - {name: TYPE, value: PAPER}
+        - {name: VERSION, value: "26.4"}
+        - {name: PAPER_CHANNEL, value: experimental}
+        - {name: PAPER_BUILD, value: "67"}
+        - {name: MEMORY, value: 4G}
+        - {name: MODE, value: creative}
+        - {name: LEVEL_TYPE, value: flat}
+        - {name: OPS, value: gitbusylivin}
+        - {name: MOTD, value: "Map Hub"}
+        - {name: MODRINTH_PROJECTS, value: "multiverse-core:4yxT6O8f,multiverse-inventories:HfOi4VU9,multiverse-netherportals:RRa80eDI,viaversion:idN4b5kb,worldguard:dsmlZDF4,worldedit:zKJ4fmA9"}
+        - name: RCON_PASSWORD
+          valueFrom: {secretKeyRef: {name: rcon, key: password}}
+        ports:
+        - containerPort: 25565
+        resources:
+          requests: {memory: 5Gi, cpu: 500m}
+          limits: {memory: 7Gi}
+        readinessProbe:
+          exec: {command: [mc-health]}
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 30
+        volumeMounts:
+        - {name: persist, mountPath: /data}
+      - name: mapwatcher
+        image: docker.io/library/python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        command: ["python", "/scripts/mapwatcher.py"]
+        securityContext: {runAsUser: 1000, runAsGroup: 1000}
+        env:
+        - name: RCON_PASSWORD
+          valueFrom: {secretKeyRef: {name: rcon, key: password}}
+        resources:
+          requests: {memory: 32Mi, cpu: 10m}
+          limits: {memory: 256Mi}
+        volumeMounts:
+        - {name: persist, mountPath: /data}
+        - {name: scripts, mountPath: /scripts}
+      volumes:
+      - name: scripts
+        configMap: {name: mapwatcher}
+      - name: persist
+        persistentVolumeClaim: {claimName: nfs}
