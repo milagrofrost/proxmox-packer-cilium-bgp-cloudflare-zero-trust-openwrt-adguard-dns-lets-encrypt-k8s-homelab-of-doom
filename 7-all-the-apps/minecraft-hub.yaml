@@ -81,6 +81,8 @@ data:
     PACK = f"{DATA}/world/datapacks/hubmenu"
     # Maps where only the named player is in creative and everyone else is in survival.
     CREATIVE_ONLY = {"imac": "gitbusylivin"}
+    # TNT is banned on every map except for these players.
+    TNT_ALLOWED = ["gitbusylivin"]
     # (suffix, environment, folders that may hold this dimension inside a save)
     DIMENSIONS = [
         ("", "normal", ["dimensions/minecraft/overworld", "."]),
@@ -303,6 +305,20 @@ data:
         # these maps. A new node, so it can't clash with the ones Multiverse registers.
         write(f"{DATA}/permissions.yml", {"hub.travel": {"default": True, "children": {
             f"multiverse.teleport.self.w.{world}": True for _, world in buttons}}})
+        # Nobody else can hold TNT, and it only explodes while an allowed player is in
+        # that world, so TNT already built into a map stays inert without them.
+        others = ",".join(f"name=!{player}" for player in TNT_ALLOWED)
+        tnt = "".join(f"clear @a[{others}] minecraft:{item}\n" for item in ("tnt", "tnt_minecart"))
+        everywhere = ["world", "world_nether", "world_the_end"] + [
+            w for m in state.values() for w in m.get("worlds", [])]
+        for world in everywhere:
+            key = {"world": "overworld", "world_nether": "the_nether",
+                   "world_the_end": "the_end"}.get(world, world)
+            inside = f"execute in minecraft:{key}"
+            present = [f"entity @a[name={player},distance=0..]" for player in TNT_ALLOWED]
+            tnt += f"{inside} " + " ".join(f"unless {p}" for p in present)
+            tnt += " run gamerule tnt_explodes false\n"
+            tnt += "".join(f"{inside} if {p} run gamerule tnt_explodes true\n" for p in present)
         functions = f"{PACK}/data/hub/function"
         version = server_info()["pack_version"]
         pack_format = [version["data_major"], version["data_minor"]]
@@ -327,7 +343,7 @@ data:
               "tag @a add hub_away\n"
               "execute as @a at @s if dimension minecraft:overworld run tag @s remove hub_away\n"
               "bossbar set hub:help players @a[tag=hub_away]\n"
-              + modes)
+              + modes + tnt)
         write(f"{functions}/menu.mcfunction",
               "scoreboard players set @s maps 0\n"
               f"dialog show @s {json.dumps(dialog)}\n")
@@ -631,6 +647,8 @@ spec:
         - {name: MODE, value: creative}
         - {name: LEVEL_TYPE, value: flat}
         - {name: OPS, value: gitbusylivin}
+        # WorldGuard protects the plaza. The built-in one also blocks non-ops from the signs.
+        - {name: SPAWN_PROTECTION, value: "0"}
         - {name: MOTD, value: "Map Hub"}
         - {name: MODRINTH_PROJECTS, value: "multiverse-core:4yxT6O8f,multiverse-inventories:HfOi4VU9,multiverse-netherportals:RRa80eDI,viaversion:idN4b5kb,worldguard:dsmlZDF4,worldedit:zKJ4fmA9"}
         - name: RCON_PASSWORD
