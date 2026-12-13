@@ -79,6 +79,8 @@ data:
     MAPS = f"{DATA}/maps"
     STATE = f"{DATA}/maps-imported.json"
     PACK = f"{DATA}/world/datapacks/hubmenu"
+    # Maps where only the named player is in creative and everyone else is in survival.
+    CREATIVE_ONLY = {"imac": "gitbusylivin"}
     # (suffix, environment, folders that may hold this dimension inside a save)
     DIMENSIONS = [
         ("", "normal", ["dimensions/minecraft/overworld", "."]),
@@ -291,6 +293,16 @@ data:
         hello = ["", {"text": "[Open map list]", "color": "green", "bold": True,
                       "click_event": {"action": "run_command", "command": "/trigger maps"}},
                  {"text": "  or type /trigger maps", "color": "gray"}]
+        modes = "".join(
+            f"execute as @a[name={who},gamemode=!{mode}] at @s "
+            f"if dimension minecraft:{name}{suffix} run gamemode {mode} @s\n"
+            for name, player in CREATIVE_ONLY.items()
+            for suffix, _, _ in DIMENSIONS
+            for who, mode in ((player, "creative"), ("!" + player, "survival")))
+        # Let players who aren't ops use the list: only teleporting themselves, only to
+        # these maps. A new node, so it can't clash with the ones Multiverse registers.
+        write(f"{DATA}/permissions.yml", {"hub.travel": {"default": True, "children": {
+            f"multiverse.teleport.self.w.{world}": True for _, world in buttons}}})
         functions = f"{PACK}/data/hub/function"
         version = server_info()["pack_version"]
         pack_format = [version["data_major"], version["data_minor"]]
@@ -314,13 +326,15 @@ data:
               # The hub is the main overworld; every other map is its own dimension.
               "tag @a add hub_away\n"
               "execute as @a at @s if dimension minecraft:overworld run tag @s remove hub_away\n"
-              "bossbar set hub:help players @a[tag=hub_away]\n")
+              "bossbar set hub:help players @a[tag=hub_away]\n"
+              + modes)
         write(f"{functions}/menu.mcfunction",
               "scoreboard players set @s maps 0\n"
               f"dialog show @s {json.dumps(dialog)}\n")
         for tag in ("load", "tick"):
             write(f"{PACK}/data/minecraft/tags/function/{tag}.json", {"values": [f"hub:{tag}"]})
         rcon("minecraft:reload")
+        log(rcon("bukkit:reload permissions").strip())
         log("menu lists:", ", ".join(title for title, _ in buttons))
 
 
@@ -500,7 +514,7 @@ data:
             1: ["3. COME BACK", "Open the list", "again and", "choose Hub"],
             -1: ["4. YOUR STUFF", "Every map keeps", "its own", "inventory"],
             -3: ["5. NEW MAPS", "Copy the folder", "with level.dat", "into hub maps"],
-            -5: ["6. NEW FRIEND?", "Only ops can", "travel. Ask an", "op to /op you"],
+            -5: ["6. NEW FRIEND?", "Welcome! Anyone", "can use the", "map list"],
         }
         # The viewer looks south, so +x is on their left: note 1 reads first.
         for x, lines in notes.items():
