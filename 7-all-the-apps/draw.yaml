@@ -42,40 +42,6 @@ spec:
 ---
 
 
-apiVersion: v1
-kind: PersistentVolume
-metadata:
-  labels:
-    app: draw
-  name: nfs-draw
-spec:
-  accessModes:
-  - ReadWriteMany
-  capacity:
-    storage: 2000Gi
-  nfs:
-    path: /nfsshare/apps/draw
-    server: 10.10.101.210
----
-
-
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  labels:
-    app: draw
-  name: nfs
-  namespace: draw
-spec:
-  accessModes:
-  - ReadWriteMany
-  resources:
-    requests:
-      storage: 1Mi
-  volumeName: nfs-draw
----
-
-
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -98,14 +64,6 @@ spec:
         name: container
         ports:
         - containerPort: 80
-        volumeMounts:
-        - mountPath: /etc/draw
-          name: persist
-          readOnly: false
-      volumes:
-      - name: persist
-        persistentVolumeClaim:
-          claimName: nfs
 ---
 
 
