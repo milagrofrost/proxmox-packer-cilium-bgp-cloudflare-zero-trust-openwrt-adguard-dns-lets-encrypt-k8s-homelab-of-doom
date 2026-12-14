@@ -1,0 +1,31 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["kubernetes"],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^7-all-the-apps/.+\\.ya?ml$/",
+      "/^6-extracurriculars/internal-app-external-access/custom-ingresses/templates/.+\\.yaml$/"
+    ]
+  },
+  "ignorePaths": ["7-all-the-apps/gateways-with-https-backends/example-deployment-from-this-helm/**"],
+  "prConcurrentLimit": 5,
+  "packageRules": [
+    {
+      "description": "An image with a digest but no version tag would follow latest, which can jump a major version. Leave it alone.",
+      "matchUpdateTypes": ["digest"],
+      "enabled": false
+    },
+    {
+      "description": "A rebuild of a tagged version is safe to offer.",
+      "matchUpdateTypes": ["digest"],
+      "matchCurrentValue": "/^v?[0-9]/",
+      "enabled": true
+    },
+    {
+      "description": "Major versions wait for a tick on the dependency dashboard.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
