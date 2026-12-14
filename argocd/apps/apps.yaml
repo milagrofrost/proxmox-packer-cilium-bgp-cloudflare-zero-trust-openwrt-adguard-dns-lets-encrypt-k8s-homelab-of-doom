@@ -1,0 +1,50 @@
+# One Application for every file in 7-all-the-apps, named after the file.
+# A new app file shows up here by itself, once it's merged.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: apps
+  namespace: argocd
+spec:
+  goTemplate: true
+  generators:
+  - git:
+      repoURL: https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git
+      revision: main
+      files:
+      - path: 7-all-the-apps/*.yaml
+      - path: 7-all-the-apps/*/**
+        exclude: true
+  # Removing a file, or this ApplicationSet, leaves what is running alone.
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  template:
+    metadata:
+      name: '{{ trimSuffix ".yaml" .path.filename }}'
+      annotations:
+        # Let the API server fill in its defaults before comparing, or HTTPRoutes always look out of sync.
+        argocd.argoproj.io/compare-options: ServerSideDiff=true
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git
+        targetRevision: main
+        path: 7-all-the-apps
+        directory:
+          include: '{{ .path.filename }}'
+      destination:
+        server: https://kubernetes.default.svc
+      # The Secrets in the repo are placeholders. Never compare or overwrite the live contents.
+      ignoreDifferences:
+      - kind: Secret
+        jsonPointers:
+        - /data
+      # The repo holds a placeholder for the Plex claim token.
+      - group: apps
+        kind: Deployment
+        jqPathExpressions:
+        - '.spec.template.spec.containers[].env[]? | select(.name == "PLEX_CLAIM") | .value'
+      syncPolicy:
+        # No "automated" block, so nothing changes until someone presses Sync. Nothing is pruned.
+        syncOptions:
+        - RespectIgnoreDifferences=true
