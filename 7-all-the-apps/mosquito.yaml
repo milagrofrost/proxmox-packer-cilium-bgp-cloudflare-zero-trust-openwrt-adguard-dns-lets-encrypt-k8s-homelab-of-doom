@@ -90,6 +90,22 @@ spec:
 ---
 
 
+# Save retained messages to the NFS volume, so a restart doesn't lose them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: mosquito
+  name: config
+  namespace: mosquito
+data:
+  mosquitto.conf: |
+    persistence true
+    persistence_location /mosquitto/data/
+    autosave_interval 300
+---
+
+
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -99,6 +115,9 @@ metadata:
   namespace: mosquito
 spec:
   replicas: 1
+  # Never run two brokers against the same data folder.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: mosquito
@@ -114,10 +133,17 @@ spec:
           - containerPort: 1883
           - containerPort: 9001
         volumeMounts:
-        - mountPath: /mosquito
+        - mountPath: /mosquitto/data
           name: persist
           readOnly: false
+        - mountPath: /mosquitto/config/mosquitto.conf
+          name: config
+          subPath: mosquitto.conf
+          readOnly: true
       volumes:
       - name: persist
         persistentVolumeClaim:
           claimName: nfs
+      - name: config
+        configMap:
+          name: config
