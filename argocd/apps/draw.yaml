@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: draw
+  namespace: argocd
+  annotations:
+    # Let the API server fill in its defaults before comparing, or HTTPRoutes always look out of sync.
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git
+    targetRevision: main
+    path: 7-all-the-apps
+    directory:
+      include: draw.yaml
+  destination:
+    server: https://kubernetes.default.svc
+  # The Secret in the repo is a placeholder. Never compare or overwrite the live contents.
+  ignoreDifferences:
+  - kind: Secret
+    jsonPointers:
+    - /data
+  syncPolicy:
+    # No "automated" block, so nothing changes until someone presses Sync. Nothing is pruned.
+    syncOptions:
+    - RespectIgnoreDifferences=true

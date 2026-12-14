@@ -1,0 +1,25 @@
+# Apply with: kubectl apply --server-side -k argocd/install
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+resources:
+- namespace.yaml
+- https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.6/manifests/install.yaml
+images:
+- name: quay.io/argoproj/argocd
+  newTag: v3.6.6@sha256:f9e5538c04b2939ba54b4b880af4eeefd5cd8a87b4c64c8eb7bafb2e7fa057dc
+- name: ghcr.io/dexidp/dex
+  newTag: v2.46.0@sha256:933fcd3f523338c847b88ef84a7145fb2fcb7b9917f08418612afeaaa2001777
+- name: public.ecr.aws/docker/library/redis
+  newTag: 8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+patches:
+# The web page, on the home network only. No TunnelBinding, so it isn't on the internet.
+- patch: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: argocd-server
+      labels:
+        service-type: internal
+    spec:
+      type: LoadBalancer
