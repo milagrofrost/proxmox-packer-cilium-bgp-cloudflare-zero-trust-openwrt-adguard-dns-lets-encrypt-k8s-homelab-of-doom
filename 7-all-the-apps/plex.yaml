@@ -131,7 +131,7 @@ spec:
         app: plex
     spec:
       containers:
-      - image: docker.io/linuxserver/plex@sha256:0c2f1122a4275efeea953a9882359f3809b27279d3c3022392e8e610a2eccc67
+      - image: docker.io/linuxserver/plex:1.43.5.11079-b3b13e506-ls331@sha256:0c2f1122a4275efeea953a9882359f3809b27279d3c3022392e8e610a2eccc67
         name: container
         env:
         - name: HOSTNAME
