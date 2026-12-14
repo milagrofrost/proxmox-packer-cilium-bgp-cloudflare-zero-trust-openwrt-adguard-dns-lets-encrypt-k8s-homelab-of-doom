@@ -78,7 +78,7 @@ spec:
       # A Service named redis would otherwise inject REDIS_PORT=tcp://..., which the app reads as a port number and crashes.
       enableServiceLinks: false
       containers:
-      - image: docker.io/pickles4evaaaa/mybibliotheca@sha256:589615652f54d2877da128f192f72ade69a3b4c9f3340b177e546a3e464d3cd4
+      - image: docker.io/pickles4evaaaa/mybibliotheca:3.0.1@sha256:589615652f54d2877da128f192f72ade69a3b4c9f3340b177e546a3e464d3cd4
         env:
         - {name: KUZU_DB_PATH, value: /app/data/kuzu}
         - {name: GRAPH_DATABASE_ENABLED, value: "true"}

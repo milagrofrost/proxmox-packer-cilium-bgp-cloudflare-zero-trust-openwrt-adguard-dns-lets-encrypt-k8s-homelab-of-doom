@@ -636,7 +636,7 @@ spec:
       terminationGracePeriodSeconds: 90
       containers:
       - name: server
-        image: docker.io/itzg/minecraft-server@sha256:f9553fde1405edf648d3a92d5f45d314232d2dbb4c535350f9925affe471e088
+        image: docker.io/itzg/minecraft-server:2026.12.0-java25@sha256:f9553fde1405edf648d3a92d5f45d314232d2dbb4c535350f9925affe471e088
         env:
         - {name: EULA, value: "TRUE"}
         - {name: TYPE, value: PAPER}
@@ -666,7 +666,7 @@ spec:
         volumeMounts:
         - {name: persist, mountPath: /data}
       - name: mapwatcher
-        image: docker.io/library/python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
         command: ["python", "/scripts/mapwatcher.py"]
         securityContext: {runAsUser: 1000, runAsGroup: 1000}
         env:

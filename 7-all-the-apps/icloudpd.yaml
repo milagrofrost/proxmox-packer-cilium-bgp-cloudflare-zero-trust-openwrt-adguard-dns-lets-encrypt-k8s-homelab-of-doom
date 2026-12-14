@@ -62,7 +62,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
       - name: icloudpd
-        image: docker.io/boredazfcuk/icloudpd@sha256:5e41ec907dff6106ab443ebdc92f87e12c2b35d49c7ab0bd14f9d68c9527752f
+        image: docker.io/boredazfcuk/icloudpd:1.0.1381_25-10-2026@sha256:5e41ec907dff6106ab443ebdc92f87e12c2b35d49c7ab0bd14f9d68c9527752f
         env: [{name: TZ, value: America/New_York}]
         resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 2Gi}}
         volumeMounts:
@@ -126,7 +126,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
       - name: icloudpd
-        image: docker.io/boredazfcuk/icloudpd@sha256:5e41ec907dff6106ab443ebdc92f87e12c2b35d49c7ab0bd14f9d68c9527752f
+        image: docker.io/boredazfcuk/icloudpd:1.0.1381_25-10-2026@sha256:5e41ec907dff6106ab443ebdc92f87e12c2b35d49c7ab0bd14f9d68c9527752f
         env: [{name: TZ, value: America/New_York}]
         resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 2Gi}}
         volumeMounts:
