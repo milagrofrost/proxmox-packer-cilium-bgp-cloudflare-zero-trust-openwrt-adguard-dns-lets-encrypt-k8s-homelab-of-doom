@@ -1,0 +1,866 @@
+# Google Drive backup: a nightly one-way copy (Drive to local) with rclone, a small
+# LAN-only dashboard and Telegram alerts.
+#
+#   /usbdrive/gdrive/current   mirror of My Drive
+#   /usbdrive/gdrive/deleted   what a run removed or replaced, one folder per run (never pruned)
+#   /usbdrive/gdrive/state     run history, logs and the lock
+#
+# Not covered: "Shared with me" and shared drives.
+#
+# Before the first apply:
+#   - on the NFS server, create /usbdrive/gdrive owned by uid 1000, holding an empty
+#     file .usbbackup-ok, and add to /etc/exports (then sudo exportfs -ra):
+#     /usbdrive/gdrive 10.10.101.0/24(rw,sync,no_subtree_check,mountpoint=/usbdrive)
+#
+# Secrets, created by hand after the apply and never committed:
+#   - a Google OAuth client of your own (Drive API on, consent screen published to
+#     Production, type Desktop app), then "rclone config": remote gdrive, type drive,
+#     scope drive.readonly. "rclone config file" prints where rclone.conf is.
+#       kubectl -n gdrive create secret generic rclone-config --from-file=rclone.conf=<path>
+#   - a file telegram.env with lines token=... and chat_id=...
+#       kubectl -n gdrive create secret generic telegram --from-env-file=telegram.env
+#       kubectl -n gdrive rollout restart deploy/checker
+#
+# First run (a day and a half or more), with the CronJob still suspended:
+#   the "run now" button, or kubectl -n gdrive create job --from=cronjob/gdrive-sync first-run
+# When it has succeeded, set suspend: false below and apply again.
+#
+# Dashboard: kubectl -n gdrive get svc dashboard. It has no login, so it is LAN only.
+# After editing the code in the ConfigMap, restart deploy/dashboard and deploy/checker.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gdrive
+  labels: {app: gdrive}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: nfs-gdrive
+  labels: {app: gdrive}
+spec:
+  accessModes: [ReadWriteMany]
+  capacity: {storage: 8Ti}
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: gdrive, name: nfs}
+  nfs: {server: 10.10.101.210, path: /usbdrive/gdrive}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: nfs, namespace: gdrive}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: nfs-gdrive
+  resources: {requests: {storage: 8Ti}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: gdrive}
+data:
+  sync.sh: |
+    #!/bin/sh
+    # One sync run. Drive is only ever the source.
+    set -eu
+    set -o pipefail
+
+    DATA="${DATA:-/data}"
+    CONF="${CONF:-/secret/rclone.conf}"
+    WORK="${WORK:-/tmp/rclone.conf}"
+
+    [ -f "$DATA/.usbbackup-ok" ] || { echo "marker $DATA/.usbbackup-ok is missing, refusing to run" >&2; exit 3; }
+
+    # rclone writes to its config and Secret mounts are read-only.
+    cp "$CONF" "$WORK"
+
+    # Refuse a token that could change Drive.
+    awk -F= '
+      /^\[/ { inside = ($0 ~ /^\[gdrive\]/) }
+      inside { key = $1; val = $2; gsub(/[ \t\r]/, "", key); gsub(/[ \t\r]/, "", val)
+               if (key == "scope" && val == "drive.readonly") ok = 1 }
+      END { exit !ok }' "$WORK" || { echo "rclone.conf: remote gdrive must have scope = drive.readonly, refusing to run" >&2; exit 4; }
+
+    mkdir -p "$DATA/state/runs" "$DATA/current" "$DATA/deleted"
+
+    # One sync at a time, however the Job was started. The lock goes when the pod does.
+    exec 9>>"$DATA/state/lock"
+    flock -n 9 || { echo "another sync holds the lock, nothing to do"; exit 0; }
+
+    find "$DATA/state/runs" -mindepth 1 -maxdepth 1 -mtime +90 -exec rm -rf {} +
+
+    stamp="$(date +%F_%H%M%S)"
+    run="$DATA/state/runs/$stamp"
+    mkdir -p "$run"
+    echo "${JOB_NAME:-manual}" > "$run/job"
+    date +%s > "$run/start"
+
+    rc=0
+    rclone sync gdrive: "$DATA/current" \
+      --config "$WORK" \
+      --backup-dir "$DATA/deleted/$stamp" \
+      --drive-export-formats docx,xlsx,pptx,svg \
+      --bwlimit 10M --transfers 2 \
+      --max-delete 500 -v \
+      --use-json-log --stats 1m 2>&1 | tee "$run/rclone.log" || rc=$?
+
+    grep -E '"level":"(error|fatal|critical)"' "$run/rclone.log" | tail -n 50 > "$run/errors.log" || true
+    moved=0
+    if [ -d "$DATA/deleted/$stamp" ]; then moved="$(find "$DATA/deleted/$stamp" -type f | wc -l)"; fi
+    echo "$moved" > "$run/moved"
+    # Sizes are measured here because walking the whole copy is too slow for the dashboard.
+    du -sk "$DATA/current" | cut -f1 > "$run/size_current_kb" || true
+    du -sk "$DATA/deleted" | cut -f1 > "$run/size_deleted_kb" || true
+    date +%s > "$run/end"
+    echo "$rc" > "$run/exit"
+    exit "$rc"
+
+  k8s.py: |
+    """The few Kubernetes API calls the dashboard and checker need."""
+    import json
+    import ssl
+    import urllib.request
+
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    NS = "gdrive"
+    BATCH = f"/apis/batch/v1/namespaces/{NS}"
+    CORE = f"/api/v1/namespaces/{NS}"
+
+
+    def call(method, path, body=None):
+        with open(f"{SA}/token") as f:
+            token = f.read()
+        req = urllib.request.Request(
+            "https://kubernetes.default.svc" + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+        context = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+        with urllib.request.urlopen(req, context=context, timeout=20) as resp:
+            return json.load(resp)
+
+
+    def job_state(job):
+        for c in job.get("status", {}).get("conditions", []):
+            if c["status"] == "True" and c["type"] == "Complete":
+                return "complete"
+            if c["status"] == "True" and c["type"] == "Failed":
+                return "failed"
+        return "active"
+
+
+    def sync_jobs():
+        return call("GET", f"{BATCH}/jobs?labelSelector=app%3Dgdrive-sync")["items"]
+
+  dashboard.py: |
+    """Reads the run history on the share and serves it, plus the run-now button."""
+    import json
+    import os
+    import re
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import k8s
+
+    DATA = os.environ.get("DATA", "/data")
+    TAIL = 512 * 1024
+    AUTH = re.compile(r"invalid_grant|invalid_client|unauthorized_client|couldn't fetch token|"
+                      r"token has been expired or revoked|token expired", re.I)
+
+
+    def read(path, default=None):
+        try:
+            with open(path, errors="replace") as f:
+                return f.read().strip()
+        except FileNotFoundError:
+            return default
+
+
+    def read_int(path):
+        value = read(path)
+        return int(value) if value and value.isdigit() else None
+
+
+    def tail(path):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - TAIL))
+                return f.read().decode(errors="replace").splitlines()
+        except FileNotFoundError:
+            return []
+
+
+    def parse_log(lines):
+        stats, errors = {}, []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+                level, msg = str(entry.get("level", "")).lower(), str(entry.get("msg", ""))
+            except (ValueError, AttributeError):
+                entry, level, msg = {}, "", line
+            if "stats" in entry:
+                stats = entry["stats"]
+            # Plain lines are rclone's own start-up complaints. File names appear in
+            # info lines, so those are never searched.
+            if level in ("error", "fatal", "critical") or not entry:
+                if level or re.search(r"error|fail|fatal", msg, re.I):
+                    obj = entry.get("object")
+                    errors.append(f"{obj}: {msg}" if obj else msg)
+        return stats, errors
+
+
+    def summarize(run_dir):
+        lines = tail(f"{run_dir}/rclone.log")
+        stats, errors = parse_log(lines)
+        _, saved = parse_log(read(f"{run_dir}/errors.log", "").splitlines())
+        errors = saved or errors
+        code = read_int(f"{run_dir}/exit")
+        start, end = read_int(f"{run_dir}/start"), read_int(f"{run_dir}/end")
+        return {
+            "id": os.path.basename(run_dir),
+            "job": read(f"{run_dir}/job"),
+            "start": start,
+            "end": end,
+            "duration": (end or int(time.time())) - start if start else None,
+            "exit": code,
+            "result": None if code is None else "success" if code == 0 else "failed",
+            "max_delete": any("max-delete" in e.lower() for e in errors),
+            "auth_error": code != 0 and any(AUTH.search(e) for e in errors),
+            "copied": stats.get("transfers", 0),
+            "moved": read_int(f"{run_dir}/moved"),
+            "errors": stats.get("errors", 0),
+            "bytes": stats.get("bytes", 0),
+            "progress": stats.get("bytes", 0) + stats.get("checks", 0) + stats.get("transfers", 0),
+            "log_errors": errors[-20:],
+            "size_current_kb": read_int(f"{run_dir}/size_current_kb"),
+            "size_deleted_kb": read_int(f"{run_dir}/size_deleted_kb"),
+        }
+
+
+    def collect():
+        out = {"disk": {"ok": True, "marker": os.path.exists(f"{DATA}/.usbbackup-ok")}}
+        vfs = os.statvfs(DATA)
+        out["disk"].update(free=vfs.f_bavail * vfs.f_frsize, total=vfs.f_blocks * vfs.f_frsize)
+        root = f"{DATA}/state/runs"
+        try:
+            names = sorted(os.listdir(root), reverse=True)
+        except FileNotFoundError:
+            names = []
+        out["runs"] = [summarize(f"{root}/{n}") for n in names[:10]]
+        good = next((n for n in names if read(f"{root}/{n}/exit") == "0"), None)
+        out["last_success"] = read_int(f"{root}/{good}/end") if good else None
+        sized = next((r for r in out["runs"] if r["size_current_kb"] is not None), None)
+        out["size_current_kb"] = sized and sized["size_current_kb"]
+        out["size_deleted_kb"] = sized and sized["size_deleted_kb"]
+        return out
+
+
+    class Share:
+        """A hard NFS mount blocks forever, so read it in a thread and give up waiting."""
+
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.thread = None
+            self.result = None
+
+        def get(self, timeout=30):
+            with self.lock:
+                if not self.thread or not self.thread.is_alive():
+                    self.thread = threading.Thread(target=self._run, daemon=True)
+                    self.thread.start()
+                thread = self.thread
+            thread.join(timeout)
+            if thread.is_alive():
+                return {"disk": {"ok": False, "error": "the NFS share is not responding"}, "runs": []}
+            return self.result
+
+        def _run(self):
+            try:
+                self.result = collect()
+            except Exception as e:
+                self.result = {"disk": {"ok": False, "error": str(e)}, "runs": []}
+
+
+    SHARE = Share()
+    RUN_LOCK = threading.Lock()
+
+
+    def status():
+        out = dict(SHARE.get())
+        out["now"] = int(time.time())
+        try:
+            out["active_jobs"] = [j["metadata"]["name"] for j in k8s.sync_jobs() if k8s.job_state(j) == "active"]
+        except Exception as e:
+            out["active_jobs"] = None
+            out["api_error"] = str(e)
+        runs = []
+        for run in out["runs"]:
+            run = dict(run)
+            if run["result"] is None:
+                alive = out["active_jobs"] is None or run["job"] in out["active_jobs"]
+                run["result"] = "running" if alive else "interrupted"
+                if not alive:
+                    run["duration"] = None
+            runs.append(run)
+        out["runs"] = runs
+        return out
+
+
+    def run_now():
+        with RUN_LOCK:
+            if any(k8s.job_state(j) == "active" for j in k8s.sync_jobs()):
+                return 409, "A sync is already running."
+            cron = k8s.call("GET", f"{k8s.BATCH}/cronjobs/gdrive-sync")
+            template = cron["spec"]["jobTemplate"]
+            name = f"gdrive-sync-manual-{int(time.time())}"
+            k8s.call("POST", f"{k8s.BATCH}/jobs", {
+                "apiVersion": "batch/v1",
+                "kind": "Job",
+                "metadata": {
+                    "name": name,
+                    "labels": template["metadata"]["labels"],
+                    "annotations": {"cronjob.kubernetes.io/instantiate": "manual"},
+                },
+                "spec": template["spec"],
+            })
+            return 201, f"Started {name}."
+
+
+    PAGE = """<!doctype html><meta charset="utf-8"><title>Drive backup</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>
+    :root{color-scheme:light dark}
+    body{font:15px/1.4 system-ui,sans-serif;max-width:860px;margin:1.5rem auto;padding:0 1rem}
+    table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #8885;padding:.3rem .5rem;text-align:left}
+    pre{white-space:pre-wrap;word-break:break-word;background:#8882;padding:.6rem}
+    button{font:inherit;padding:.4rem 1rem}.failed,.interrupted{color:#d33}.success{color:#2a2}
+    </style>
+    <h1>Drive backup</h1>
+    <table id="summary"></table>
+    <p><button id="run">Run now</button> <span id="note"></span></p>
+    <h2>Runs</h2><table id="runs"></table>
+    <h2>Recent log errors</h2><pre id="errors"></pre>
+    <script>
+    const $ = id => document.getElementById(id);
+    const size = n => { if (n == null) return "-"; const u = ["B","KB","MB","GB","TB"]; let i = 0;
+      while (n >= 1000 && i < 4) { n /= 1000; i++ } return n.toFixed(i ? 2 : 0) + " " + u[i] };
+    const when = t => t ? new Date(t * 1000).toLocaleString() : "-";
+    const span = s => s == null ? "-" : Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
+    function row(table, cells, tag) { const tr = table.insertRow();
+      for (const [text, cls] of cells) { const c = document.createElement(tag || "td");
+        c.textContent = text; if (cls) c.className = cls; tr.append(c) } }
+    async function load() {
+      let s;
+      try { s = await (await fetch("api/status")).json() } catch (e) { $("note").textContent = "Dashboard unreachable."; return }
+      const last = s.runs[0], d = s.disk;
+      $("summary").textContent = "";
+      const add = (k, v, cls) => row($("summary"), [[k], [v, cls]]);
+      if (!d.ok) add("Disk", d.error, "failed");
+      else if (!d.marker) add("Disk", "marker .usbbackup-ok is missing", "failed");
+      add("Last run", last ? last.result : "none yet", last && last.result);
+      add("Started", when(last && last.start));
+      add("Ended", when(last && last.end));
+      add("Duration", span(last && last.duration));
+      add("Since last success", s.last_success ? span(s.now - s.last_success) : "never succeeded");
+      add("Files copied / moved to deleted / errored", last ? `${last.copied} / ${last.moved ?? "-"} / ${last.errors}` : "-");
+      add("Transferred", size(last && last.bytes));
+      add("Size of current", size(s.size_current_kb == null ? null : s.size_current_kb * 1024));
+      add("Size of deleted", size(s.size_deleted_kb == null ? null : s.size_deleted_kb * 1024));
+      add("Free on disk", d.ok ? size(d.free) + " of " + size(d.total) : "-");
+      $("runs").textContent = "";
+      row($("runs"), ["Start","Duration","Result","Copied","Moved","Errors","Bytes"].map(x => [x]), "th");
+      for (const r of s.runs) row($("runs"), [[when(r.start)], [span(r.duration)],
+        [r.result + (r.max_delete ? " (max-delete)" : ""), r.result],
+        [r.copied], [r.moved ?? "-"], [r.errors], [size(r.bytes)]]);
+      $("errors").textContent = (last && last.log_errors.join("\\n")) || "None.";
+      $("run").disabled = !s.active_jobs || s.active_jobs.length > 0;
+    }
+    $("run").onclick = async () => {
+      $("run").disabled = true;
+      const r = await fetch("run", {method: "POST", headers: {"X-Requested-With": "gdrive"}});
+      $("note").textContent = await r.text();
+      load();
+    };
+    load(); setInterval(load, 30000);
+    </script>
+    """
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def send(self, code, body, kind="text/plain"):
+            data = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path == "/":
+                self.send(200, PAGE, "text/html")
+            elif self.path == "/api/status":
+                self.send(200, json.dumps(status()), "application/json")
+            elif self.path == "/healthz":
+                self.send(200, "ok")
+            else:
+                self.send(404, "not found")
+
+        def do_POST(self):
+            # The custom header stops another website from pressing the button.
+            if self.path != "/run" or self.headers.get("X-Requested-With") != "gdrive":
+                return self.send(403, "forbidden")
+            try:
+                self.send(*run_now())
+            except Exception as e:
+                self.send(500, f"Could not start: {e}")
+
+        def log_message(self, *args):
+            pass
+
+
+    if __name__ == "__main__":
+        ThreadingHTTPServer(("", 8080), Handler).serve_forever()
+
+  checker.py: |
+    """Sends Telegram alerts. Runs apart from the sync job and does not mount the share,
+    so it still speaks up when the job never starts or NFS is down."""
+    import json
+    import os
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    import k8s
+
+    INTERVAL = 300
+    STALE = 36 * 3600
+    MIN_FREE = 500 * 10**9
+    PENDING = 15 * 60
+    STALLED = 6 * 3600
+    REMIND = 24 * 3600
+    DASHBOARD = "http://dashboard/api/status"
+
+
+    def evaluate(status, jobs, pods, state, now):
+        """Returns (problems, failures).
+
+        problems is {key: text} for things that are wrong now. A key that is None could not
+        be checked this time. failures is {job name: text} for failed runs, each sent once.
+        """
+        problems, failures = {}, {}
+        runs = status["runs"] if status else []
+        disk = status["disk"] if status else None
+
+        state["unreachable"] = 0 if status else state.get("unreachable", 0) + 1
+        if state["unreachable"] >= 2:
+            problems["storage"] = "The dashboard is unreachable. Check the NFS mount and the gdrive pods."
+        elif disk and not disk["ok"]:
+            problems["storage"] = f"The backup share cannot be read: {disk.get('error')}"
+        elif disk and not disk.get("marker"):
+            problems["storage"] = "The marker file .usbbackup-ok is missing from the backup share."
+        elif not disk:
+            problems["storage"] = None
+
+        if disk and disk["ok"]:
+            if disk["free"] < MIN_FREE:
+                problems["disk"] = f"Only {disk['free'] / 1e9:.0f} GB free on the backup disk."
+            if status.get("last_success"):
+                state["last_success"] = max(status["last_success"], state.get("last_success") or 0)
+        else:
+            problems["disk"] = None
+
+        running = next((r for r in runs if r["result"] == "running"), None)
+        progressing = False
+        if not disk or not disk["ok"]:
+            problems["stalled"] = None
+        if running:
+            seen = state.get("progress")
+            if not seen or seen["run"] != running["id"] or seen["value"] != running["progress"]:
+                seen = state["progress"] = {"run": running["id"], "value": running["progress"], "since": now}
+            idle = now - seen["since"]
+            progressing = idle < STALLED
+            if not progressing:
+                problems["stalled"] = f"The running sync has made no progress for {idle / 3600:.0f} hours."
+
+        last = state.get("last_success")
+        if now - (last or state["installed"]) > STALE and not (last is None and progressing):
+            since = f"in {(now - last) / 3600:.0f} hours" if last else "yet"
+            problems["stale"] = f"No successful Drive backup {since}."
+
+        finished = next((r for r in runs if r["result"] in ("success", "failed")), None)
+        if not status or not disk["ok"]:
+            problems["auth"] = None
+        elif (running and running["auth_error"]) or (finished and finished["auth_error"]):
+            problems["auth"] = ("Google login failed: the token has expired or was revoked. "
+                                "Run rclone config again and update the rclone-config secret.")
+
+        for pod in pods:
+            meta, phase = pod["metadata"], pod["status"].get("phase")
+            if phase == "Pending" and now - epoch(meta["creationTimestamp"]) > PENDING:
+                waiting = [c["state"]["waiting"].get("reason", "") for c in pod["status"].get("containerStatuses", [])
+                           if "waiting" in c.get("state", {})]
+                problems["pending"] = (f"The sync pod has not started after {PENDING // 60} minutes "
+                                       f"({', '.join(waiting) or 'not scheduled'}). NFS mount or Secret problem?")
+
+        for run in runs:
+            if run["result"] == "failed":
+                why = ("stopped by --max-delete 500, check what changed in Drive" if run["max_delete"]
+                       else f"rclone exit code {run['exit']}, {run['errors']} errors")
+                failures[run["job"]] = f"Drive backup run {run['id']} failed: {why}."
+        for job in jobs:
+            name = job["metadata"]["name"]
+            if k8s.job_state(job) == "failed" and name not in failures:
+                failures[name] = f"Drive backup job {name} failed. See the dashboard and the pod log."
+        return problems, failures
+
+
+    def epoch(stamp):
+        return time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+
+
+    def deliver(problems, failures, state, now, send):
+        """Sends what is new, repeats open problems daily and reports recoveries.
+        Nothing is marked as sent unless Telegram took it."""
+        opened = state.setdefault("open", {})
+        done = state.setdefault("failed", [])
+        for name, text in failures.items():
+            if name not in done and send(text):
+                done.append(name)
+        del done[:-50]
+        for key, text in problems.items():
+            if text and now - opened.get(key, 0) >= REMIND and send(text):
+                opened[key] = now
+        for key in list(opened):
+            if key not in problems and send(f"Resolved: {LABELS[key]}."):
+                del opened[key]
+
+
+    LABELS = {
+        "storage": "the backup share is readable again",
+        "disk": "the backup disk has enough free space",
+        "stalled": "the sync is no longer stalled",
+        "stale": "backups are up to date or in progress",
+        "auth": "Google login works",
+        "pending": "the sync pod is no longer stuck",
+    }
+
+
+    def telegram(text):
+        token, chat = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+        if not token or not chat:
+            print("no telegram secret, not sent:", text, flush=True)
+            return False
+        data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+        try:
+            urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data, timeout=20).close()
+        except (urllib.error.URLError, OSError) as e:
+            # Never print the URL: it holds the token.
+            print("telegram send failed:", getattr(e, "code", type(e).__name__), flush=True)
+            return False
+        print("sent:", text, flush=True)
+        return True
+
+
+    def load_state():
+        try:
+            cm = k8s.call("GET", f"{k8s.CORE}/configmaps/checker-state")
+            return json.loads(cm["data"]["state"]), True
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            return {"installed": int(time.time())}, False
+
+
+    def save_state(state, exists):
+        body = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "checker-state"},
+                "data": {"state": json.dumps(state)}}
+        if exists:
+            k8s.call("PUT", f"{k8s.CORE}/configmaps/checker-state", body)
+        else:
+            k8s.call("POST", f"{k8s.CORE}/configmaps", body)
+
+
+    def check():
+        state, exists = load_state()
+        try:
+            with urllib.request.urlopen(DASHBOARD, timeout=60) as resp:
+                status = json.load(resp)
+        except (urllib.error.URLError, OSError, ValueError):
+            status = None
+        pods = k8s.call("GET", f"{k8s.CORE}/pods?labelSelector=app%3Dgdrive-sync")["items"]
+        now = int(time.time())
+        problems, failures = evaluate(status, k8s.sync_jobs(), pods, state, now)
+        if not state.get("hello") and telegram("Drive backup alerts are working."):
+            state["hello"] = True
+        deliver(problems, failures, state, now, telegram)
+        save_state(state, exists)
+
+
+    if __name__ == "__main__":
+        # Give the dashboard time to start.
+        time.sleep(60)
+        while True:
+            try:
+                check()
+            except Exception as e:
+                print("check failed:", type(e).__name__, e, flush=True)
+            time.sleep(INTERVAL)
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gdrive-sync
+  namespace: gdrive
+  labels: {app: gdrive-sync}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  suspend: true  # until the first run has succeeded
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels: {app: gdrive-sync}
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: {app: gdrive-sync}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+          containers:
+          - name: rclone
+            image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+            command: [/bin/sh, /code/sync.sh]
+            env:
+            - {name: HOME, value: /tmp}
+            - {name: TZ, value: America/New_York}
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+            resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 2Gi}}
+            volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: code, mountPath: /code, readOnly: true}
+            - {name: rclone-config, mountPath: /secret, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          volumes:
+          - {name: data, persistentVolumeClaim: {claimName: nfs}}
+          - {name: code, configMap: {name: code}}
+          - {name: rclone-config, secret: {secretName: rclone-config}}
+          - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: dashboard, namespace: gdrive}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: dashboard, namespace: gdrive}
+rules:
+- {apiGroups: [batch], resources: [cronjobs], verbs: [get]}
+- {apiGroups: [batch], resources: [jobs], verbs: [list, create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dashboard, namespace: gdrive}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dashboard}
+subjects:
+- {kind: ServiceAccount, name: dashboard, namespace: gdrive}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: checker, namespace: gdrive}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: checker, namespace: gdrive}
+rules:
+- {apiGroups: [batch], resources: [jobs], verbs: [list]}
+- {apiGroups: [""], resources: [pods], verbs: [list]}
+- {apiGroups: [""], resources: [configmaps], verbs: [create]}
+- {apiGroups: [""], resources: [configmaps], resourceNames: [checker-state], verbs: [get, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: checker, namespace: gdrive}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: checker}
+subjects:
+- {kind: ServiceAccount, name: checker, namespace: gdrive}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dashboard, namespace: gdrive, labels: {app: gdrive-dashboard}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: gdrive-dashboard}}
+  template:
+    metadata: {labels: {app: gdrive-dashboard}}
+    spec:
+      serviceAccountName: dashboard
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+      - name: dashboard
+        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        command: [python, -B, -u, /code/dashboard.py]
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 256Mi}}
+        volumeMounts:
+        - {name: data, mountPath: /data, readOnly: true}
+        - {name: code, mountPath: /code, readOnly: true}
+      volumes:
+      - {name: data, persistentVolumeClaim: {claimName: nfs, readOnly: true}}
+      - {name: code, configMap: {name: code}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+  namespace: gdrive
+  labels: {app: gdrive-dashboard, service-type: internal}
+spec:
+  type: LoadBalancer
+  selector: {app: gdrive-dashboard}
+  ports:
+  - {name: http, port: 80, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: checker, namespace: gdrive, labels: {app: gdrive-checker}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: gdrive-checker}}
+  template:
+    metadata: {labels: {app: gdrive-checker}}
+    spec:
+      serviceAccountName: checker
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+      - name: checker
+        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        command: [python, -B, -u, /code/checker.py]
+        env:
+        - {name: TZ, value: America/New_York}
+        - name: TELEGRAM_TOKEN
+          valueFrom: {secretKeyRef: {name: telegram, key: token, optional: true}}
+        - name: TELEGRAM_CHAT_ID
+          valueFrom: {secretKeyRef: {name: telegram, key: chat_id, optional: true}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 256Mi}}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+      volumes:
+      - {name: code, configMap: {name: code}}
+---
+# The home page and privacy policy that Google wants before the OAuth app can be
+# published. The only part of this file on the internet; the hostname needs a
+# Cloudflare Access bypass. To apply these alone: -l app=gdrive-pages
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pages
+  namespace: gdrive
+  labels: {app: gdrive-pages}
+data:
+  index.html: |
+    <!doctype html>
+    <html lang="en">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>gdrive-backup</title>
+    <style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color-scheme:light dark}</style>
+    <h1>gdrive-backup</h1>
+    <p>gdrive-backup is a private tool that keeps a backup copy of its owner's own Google Drive on a server the owner runs at home. It uses <a href="https://rclone.org/">rclone</a>.</p>
+    <p>It asks only for read-only access to Google Drive, so it cannot change or delete anything there.</p>
+    <p>It is not a service and is not open to other users.</p>
+    <p><a href="privacy.html">Privacy policy</a></p>
+    </html>
+  privacy.html: |
+    <!doctype html>
+    <html lang="en">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>gdrive-backup privacy policy</title>
+    <style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color-scheme:light dark}</style>
+    <h1>gdrive-backup privacy policy</h1>
+    <p>Effective December 14, 2026.</p>
+    <p>gdrive-backup is a private tool used by its owner to back up their own Google Drive. It is not offered to anyone else.</p>
+
+    <h2>What it accesses</h2>
+    <p>Read-only access to Google Drive (<code>drive.readonly</code>): file contents, file names, folders and related details such as sizes and modification times.</p>
+
+    <h2>How the data is used</h2>
+    <p>Only to make and check a backup copy. It is not sold, used for advertising, used to train AI models or shared with other people.</p>
+
+    <h2>Where it is stored</h2>
+    <ul>
+    <li>File copies and sync logs, which contain file names, are kept on storage the owner runs at home. The logs can be viewed on the owner's home network.</li>
+    <li>The Google sign-in token is kept in the owner's home server cluster. Backups of that cluster's settings, which can include the token, are kept in the owner's own Google Cloud Storage.</li>
+    <li>Status alerts are sent to the owner through Telegram. They do not include file contents or file names.</li>
+    </ul>
+
+    <h2>Keeping and deleting data</h2>
+    <p>Copies are kept until the owner deletes them, including copies of files later removed from Drive. Access can be revoked at any time in the Google Account's <a href="https://myaccount.google.com/connections">third-party connections</a>.</p>
+
+    <h2>Google API Services</h2>
+    <p>gdrive-backup's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+    <h2>Contact</h2>
+    <p>Use the support email shown on the Google sign-in screen.</p>
+    </html>
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pages, namespace: gdrive, labels: {app: gdrive-pages}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: gdrive-pages}}
+  template:
+    metadata: {labels: {app: gdrive-pages}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+      - name: pages
+        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        command: [python, -B, -u, -m, http.server, "8080", --directory, /pages]
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /privacy.html, port: 8080}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
+        volumeMounts:
+        - {name: pages, mountPath: /pages, readOnly: true}
+      volumes:
+      - {name: pages, configMap: {name: pages}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pages, namespace: gdrive, labels: {app: gdrive-pages}}
+spec:
+  selector: {app: gdrive-pages}
+  ports:
+  - {name: http, port: 80, targetPort: 8080}
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata: {name: pages, namespace: gdrive, labels: {app: gdrive-pages}}
+subjects:
+- name: pages
+  spec:
+    fqdn: drive-backup.frostbit.in
+    target: http://pages.gdrive.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
