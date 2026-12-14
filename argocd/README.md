@@ -15,6 +15,8 @@ Renovate opens a pull request, a person merges it, Argo CD applies it.
 - **Cluster parts stay manual:** Cilium, Gateway API, address pools and everything in `3-k8s-setup`.
 - The web page is on the home network only. Don't add a `TunnelBinding`.
 
+Single sign-on (`dex`) and notifications are switched off to save memory.
+
 ## Install or upgrade
 
     kubectl apply --server-side -k argocd/install
