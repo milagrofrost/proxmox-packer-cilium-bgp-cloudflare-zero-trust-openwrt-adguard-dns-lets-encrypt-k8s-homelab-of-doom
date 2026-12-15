@@ -1,0 +1,4 @@
+# Daily homelab health report, emailed to root and sent to Telegram when there are problems
+CRON_TZ=America/New_York
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 7 * * * root /usr/local/lib/homelab-report/report.py >> /var/log/homelab-report.log 2>&1
