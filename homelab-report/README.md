@@ -31,5 +31,5 @@ The cron file runs it at 07:30 New York time and appends to `/var/log/homelab-re
 - **Accounts and addresses** (the iCloud accounts, the NFS server, the repo it compares against) are
   constants near the top of `report.py`. Change them for your own lab.
 - **Keep the host and the repo in step.** Change the file here, then deploy it. [`deploy.yml`](deploy.yml)
-  copies the runtime files to the host and is meant for a [Semaphore](../9-semaphore/README.md) Ansible
+  copies the runtime files to the host and is meant for a [Semaphore](../semaphore/README.md) Ansible
   template. Tick "Dry run" first: if the host already matches the repo it reports `changed=0`.

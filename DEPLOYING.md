@@ -15,7 +15,7 @@ straight after; the nightly check below notices when you forget.
 | Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook | Semaphore: nightly dry run |
 | Backup check, config backup | Proxmox host | [proxmox-host](proxmox-host) | Ansible playbook | same |
 | Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
-| Semaphore itself | Raspberry Pi | [9-semaphore](9-semaphore) | `install.sh`, once | its backup is checked daily |
+| Semaphore itself | Raspberry Pi | [semaphore](semaphore) | `install.sh`, once | its backup is checked daily |
 
 ## By hand, or with Semaphore
 
@@ -33,7 +33,7 @@ ansible-playbook -i HOST, -u root homelab-report/deploy.yml                  # d
 For the Pi use your own sudo user instead of `root`, and add `--ask-become-pass`. Each folder's README
 has its exact command, and a copy-it-yourself option for the scripts.
 
-**With Semaphore** ([setup](9-semaphore/README.md)): add this repo once, then make one template per
+**With Semaphore** ([setup](semaphore/README.md)): add this repo once, then make one template per
 playbook. Tick **Dry Run** and **Diff** the first time. Merging doesn't deploy hosts by itself, you
 press Run.
 

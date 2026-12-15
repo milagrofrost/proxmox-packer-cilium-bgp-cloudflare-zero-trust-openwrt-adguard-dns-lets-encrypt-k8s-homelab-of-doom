@@ -82,7 +82,7 @@
     # Semaphore's own backup. Its script and cron file live next to the rest of the Semaphore setup.
     - name: Install Semaphore's backup script
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../9-semaphore/backup.sh"
+        src: "{{ playbook_dir }}/../semaphore/backup.sh"
         dest: /usr/local/sbin/semaphore-backup.sh
         owner: root
         group: root
@@ -92,7 +92,7 @@
 
     - name: Install Semaphore's backup cron entry
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../9-semaphore/backup.cron"
+        src: "{{ playbook_dir }}/../semaphore/backup.cron"
         dest: /etc/cron.d/semaphore-backup
         owner: root
         group: root

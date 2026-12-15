@@ -215,5 +215,5 @@ fi
 
 say "Done"
 echo "   UI: http://$(hostname -I 2>/dev/null | awk '{print $1}'):${PORT}  (plain HTTP: keep it on your LAN, do not publish it)"
-echo "   Next: create the admin user, see 9-semaphore/README.md"
+echo "   Next: create the admin user, see semaphore/README.md"
 [ "$APPLY" -eq 1 ] || echo "   This was a dry run. Add --apply to install."
