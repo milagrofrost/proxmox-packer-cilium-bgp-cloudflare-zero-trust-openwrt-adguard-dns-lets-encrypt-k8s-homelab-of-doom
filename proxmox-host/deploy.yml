@@ -5,9 +5,16 @@
 # inventory holding the host, and an SSH key for root. Run it with "Dry run" ticked first:
 # --check --diff shows exactly what would change and changes nothing. If the host already matches
 # the repo, the dry run reports changed=0.
+#
+# To be told when the host drifts from the repo, schedule a dry run with
+#   --check --diff -e fail_on_drift=true
+# A difference then fails the run, so it can alert, instead of only showing in the log.
+# A normal deploy ignores the option.
 - name: Deploy the Proxmox host's backup check and cron jobs
   hosts: all
   become: true
+  vars:
+    fail_on_drift: false
   tasks:
     - name: Install the check that the Pi's backups ran
       ansible.builtin.copy:
@@ -16,6 +23,7 @@
         owner: root
         group: root
         mode: "0755"
+      register: drift_script
 
     # cron ignores file names with a dot, so each .cron file here is installed without the extension.
     - name: Install the cron entries
@@ -28,3 +36,13 @@
       loop:
         - apps-backup-check
         - pve-host-config-backup
+      register: drift_cron
+
+    - name: Fail if the host differs from the repo (drift check only)
+      ansible.builtin.assert:
+        that: (drift_results | selectattr('changed') | list | length) == 0
+        fail_msg: "The host differs from the repo. The diff above shows what."
+        success_msg: "The host matches the repo."
+      vars:
+        drift_results: "{{ [drift_script, drift_cron] }}"
+      when: fail_on_drift | bool and ansible_check_mode
