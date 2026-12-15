@@ -1,0 +1,2 @@
+# Nightly iCloud photo snapshot, after the app snapshot
+30 10 * * * root /usr/local/sbin/photos-backup.sh >> /var/log/photos-backup.log 2>&1

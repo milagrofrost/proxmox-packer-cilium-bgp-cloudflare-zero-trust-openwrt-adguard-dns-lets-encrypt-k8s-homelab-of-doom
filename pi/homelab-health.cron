@@ -1,0 +1,6 @@
+# Pi health for the c30 report (runs 07:30 New York), and an hourly check that the report is still running
+0 12 * * * root /usr/local/sbin/pi_health.py >> /var/log/homelab-health.log 2>&1
+15 * * * * root /usr/local/sbin/pi_watch.sh >> /var/log/homelab-watch.log 2>&1
+# Weekly proof that snapshots can really be read back (Sundays)
+# Also re-runs daily while the last proof shows a failure, so a fixed problem clears quickly
+15 11 * * * root { [ "$(date +\%u)" = 7 ] || grep -q '"failures": \[$' /nfsshare/apps/_backup-status/backup-proof.json; } && /usr/local/sbin/pi_verify.py >> /var/log/homelab-proof.log 2>&1
