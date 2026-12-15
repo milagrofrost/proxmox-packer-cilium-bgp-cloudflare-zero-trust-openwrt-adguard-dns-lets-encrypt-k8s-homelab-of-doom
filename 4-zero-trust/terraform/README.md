@@ -1,69 +1,42 @@
-# Terraform Configuration for Cloudflare Zero Trust
+# Cloudflare Zero Trust, with Terraform
 
-This directory contains Terraform configuration files for setting up Cloudflare Zero Trust Access.
+Puts one Cloudflare Access application in front of every hostname on your domain, and lets in only the
+email addresses you list. The API token is created in [the Zero Trust step](../README.md).
 
-## Directory Structure
+## Quick start
 
-- `main.tf`: Main Terraform configuration file.
-- `variables.tf`: Variables used in the Terraform configuration.
-- `outputs.tf`: Outputs from the Terraform configuration.
-- `terraform.tfvars`: Variable values for the Terraform configuration.
-
-## Prerequisites
-
-- [Terraform](https://www.terraform.io/) installed on your local machine.
-- Cloudflare account with API access.
-- Cloudflare Zero Trust Access enabled.
+```sh
+cp terraform.tfvars.example terraform.tfvars    # then fill in the four values below
+terraform init
+terraform plan      # read it before you apply
+terraform apply
+```
 
 ## Variables
 
-The following variables are defined in `variables.tf`:
+| Variable | What it is |
+|---|---|
+| `cloudflare_account_id` | Your Cloudflare account ID |
+| `cloudflare_api_token` | The token from the step above. Keep `terraform.tfvars` out of git: it is already ignored |
+| `cloudflare_zone` | Your domain, such as `example.com` |
+| `allowed_emails` | The people who may sign in: a list of `{ email = { email = "..." } }`, see the example file |
 
-- `cloudflare_account_id`: Cloudflare account ID.
-- `cloudflare_zone`: Cloudflare zone name. Example value: `example.com`.
-- `allowed_emails`: List of allowed email addresses for access. 
+## What it creates
 
-## Usage
+- **`cloudflare_zero_trust_access_group`:** the group of allowed emails.
+- **`cloudflare_zero_trust_access_application`:** one application for `*.<your domain>`, with a 24 hour session.
+- **`cloudflare_zero_trust_access_policy`:** allows that group into the application.
+- A lookup of your zone (`cloudflare_zones`), which creates nothing.
 
-1. Ensure that you have the necessary API access to your Cloudflare account.
-2. Rename the `terraform.tfvars.example` to `terraform.tfvars`. Customize the variables in `terraform.tfvars` as needed.
-3. Initialize Terraform:
+A daily [access check](../access-check/README.md) tests every published hostname from the outside, and
+reports any that don't ask for a sign-in.
 
-    ```sh
-    terraform init
-    ```
+## Good to know
 
-4. Validate the configuration:
-
-    ```sh
-    terraform validate
-    ```
-
-5. Apply the configuration:
-
-    ```sh
-    terraform apply
-    ```
-
-## Outputs
-
-The following outputs are defined in `outputs.tf`:
-
-- `zone_id`: The ID of the Cloudflare zone. 
-
-## Resources
-
-The following resources are defined in `main.tf`:
-
-- `cloudflare_zones`: Data source to fetch Cloudflare zones.
-- `cloudflare_zero_trust_access_group`: Resource to create a Cloudflare Zero Trust Access group.
-- `cloudflare_zero_trust_access_application`: Resource to create a Cloudflare Zero Trust Access application (commented out).
-
-## Troubleshooting
-
-- If you encounter errors related to unsupported attributes, ensure that you are using the correct attribute names and types.
-- Make sure that your Cloudflare API credentials are correct and have the necessary permissions.
-
-## License
-
-This project is licensed under the MIT License.
+- **The state file is the only record of what Terraform made.** It is a local `terraform.tfstate` here
+  (ignored by git), so back it up. To keep it somewhere else, such as a server that runs scheduled checks,
+  set its path when you initialise, and leave `provider.tf` alone:
+  `TF_CLI_ARGS_init="-backend-config=path=/path/to/cloudflare.tfstate" terraform init`
+- **The provider is pinned to `5.0.0-alpha1`.** It is an alpha, and later 5.x releases changed attribute
+  names. Run `terraform plan` and read it before moving to a newer one.
+- **Unsupported attribute errors** usually mean the provider version doesn't match the code.
