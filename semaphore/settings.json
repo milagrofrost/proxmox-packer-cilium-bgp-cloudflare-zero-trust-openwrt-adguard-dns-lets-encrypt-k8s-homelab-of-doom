@@ -43,13 +43,13 @@
       "contents": "default"
     },
     {
-      "name": "default - fdmjs3rry9",
+      "name": "default - mx0kacrkok",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - vnmf0qpwun",
+      "name": "default - stts4o3ly2",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
@@ -109,19 +109,6 @@
       "playbook": "4-zero-trust/access-config-check/check_config.py",
       "repository": "homelab-k8s",
       "inventory": null,
-      "variable_groups": [
-        "cloudflare-drift"
-      ],
-      "arguments": [],
-      "ask_for_arguments_at_run": false,
-      "suppress_success_alerts": false
-    },
-    {
-      "name": "Cloudflare drift check",
-      "app": "terraform",
-      "playbook": "4-zero-trust/terraform",
-      "repository": "homelab-k8s",
-      "inventory": "default - fdmjs3rry9",
       "variable_groups": [
         "cloudflare-drift"
       ],
@@ -199,7 +186,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - vnmf0qpwun",
+      "inventory": "default - stts4o3ly2",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
