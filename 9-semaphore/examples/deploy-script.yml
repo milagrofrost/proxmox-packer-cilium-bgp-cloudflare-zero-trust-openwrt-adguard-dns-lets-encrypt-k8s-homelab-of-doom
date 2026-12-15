@@ -1,0 +1,33 @@
+# Example Semaphore playbook: deploy a script and a cron entry to a host, then show what changed.
+# In Semaphore: Task Templates -> New -> Ansible Playbook, point it at this file, and add an
+# inventory with the target host plus an SSH key under Key Store.
+#
+# Variables (set them in the template's "Extra variables", not in this file):
+#   script_src   path to the script inside your repo, e.g. homelab-report/report.py
+#   script_dest  where it goes on the host,           e.g. /usr/local/lib/homelab-report/report.py
+#   cron_name    name of the file in /etc/cron.d,      e.g. homelab-report
+#   cron_when    cron schedule,                        e.g. "30 7 * * *"
+#
+# Run it with "Dry run" ticked first: --check --diff shows exactly what would change.
+- name: Deploy a script and its cron entry
+  hosts: all
+  become: true
+  tasks:
+    - name: Install the script
+      ansible.builtin.copy:
+        src: "{{ script_src }}"
+        dest: "{{ script_dest }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Schedule it
+      ansible.builtin.copy:
+        dest: "/etc/cron.d/{{ cron_name }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Semaphore. Edit the repo, not this file.
+          PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          {{ cron_when }} root {{ script_dest }} >> /var/log/{{ cron_name }}.log 2>&1
