@@ -39,5 +39,14 @@ Times are the Pi's own clock.
   config file on the NFS share.
 - **Accounts and paths** (`matt`, `amanda`, the drive names) are written into the scripts. Change them for
   your own lab.
-- **Semaphore's own backup** has its own folder: [`9-semaphore/backup.sh`](../9-semaphore/backup.sh).
-- **Keep the Pi and the repo in step.** Change the file here, then copy it to the Pi.
+- **Semaphore's own backup** has its own folder: [`9-semaphore/backup.sh`](../9-semaphore/backup.sh) and its
+  cron file. It isn't in the quick start above, because not every Pi runs Semaphore.
+- **Deploying.** [`deploy.yml`](deploy.yml) installs everything on this page, plus Semaphore's backup
+  (skip it with `-e deploy_semaphore_backup=false`). Dry-run it first; if the Pi already matches the repo it
+  reports `changed=0`:
+  ```bash
+  ansible-playbook -i PI_ADDRESS, -u YOUR_USER pi/deploy.yml --check --diff
+  ```
+  It also runs as a [Semaphore](../9-semaphore/README.md) Ansible template. It stops if `rsync_tmbackup.sh`
+  isn't installed.
+- **Keep the Pi and the repo in step.** Change the file here, then deploy it, or copy it to the Pi by hand.
