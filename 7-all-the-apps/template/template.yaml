@@ -3,6 +3,8 @@ kind: Namespace
 metadata:
   labels:
     app: #APP_NAME
+  annotations:
+    catalog.frostbit.in/purpose: "#APP_PURPOSE"
   name: #APP_NAME
 ---
 
