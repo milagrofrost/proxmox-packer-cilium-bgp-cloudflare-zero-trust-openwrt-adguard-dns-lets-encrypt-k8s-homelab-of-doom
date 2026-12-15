@@ -9,6 +9,9 @@
 #   --check --diff -e fail_on_drift=true
 # A difference then fails the run, so it can alert, instead of only showing in the log.
 # A normal deploy ignores the option.
+#
+# The check for stray files on this host runs from ../proxmox-host/deploy.yml, which also lists the
+# files this playbook installs.
 - name: Deploy the daily homelab report
   hosts: all
   become: true

@@ -1,0 +1,36 @@
+# Shared Ansible pieces
+
+Used by the host playbooks: [`pi/`](../pi), [`proxmox-host/`](../proxmox-host) and
+[`homelab-report/`](../homelab-report).
+
+## Catching files the repo doesn't know about
+
+The copy tasks in each playbook notice when a deployed file is edited. They can't notice a file that
+was never in the repo, such as a script dropped on a host by hand. `unmanaged-files.yml` does.
+
+It runs at the end of `pi/deploy.yml` and `proxmox-host/deploy.yml`. Add `-e fail_on_drift=true` to a
+dry run and a stray file fails the run, which is what the nightly drift checks in Semaphore use:
+
+```bash
+ansible-playbook -i HOST, -u USER pi/deploy.yml --check --diff -e fail_on_drift=true
+```
+
+When it fails, the message names the files. For each one, do one of these:
+
+1. **Put it in the repo**, add a task that installs it, and list its path in `known_files`.
+2. **List it in `known_files` with a reason**, if it belongs on that host but not in the repo.
+3. **Delete it** from the host.
+
+## Details
+
+- **Where it looks:** `/usr/local/{sbin,bin,lib,etc}`, `/etc/cron.d`, `/etc/systemd/system`, and
+  `*.sh` / `*.py` at the top of `/root`. Not home folders or `/opt`.
+- **What it ignores:** any file an OS package owns (it asks `dpkg`), so system cron jobs don't
+  count. It also skips symlinks, which includes systemd's "enabled" links.
+- **Debian or Ubuntu only.** It depends on `dpkg-query`.
+- **It checks that a file exists, not what is in it.** Edits to files the repo installs are caught by
+  the copy tasks, as before.
+- **A new host:** set `known_files` in its playbook, then add the same `include_tasks` line the other
+  two end with. Without `known_files` the check stops with a message, instead of passing silently.
+- **Trying it somewhere harmless:** point it at a test folder with
+  `-e '{"unmanaged_watch_dirs": ["/tmp/test"], "unmanaged_root_dir": "/tmp/test"}'`.

@@ -1,0 +1,68 @@
+# Flags files on a host that nothing in this repo installs: scripts, cron jobs and service units.
+#
+# A host playbook includes this as its last step and sets `known_files`, the full list of paths that
+# belong in the places below. A path is known if the playbook installs it, or if it is listed under
+# "not installed by this playbook" with a reason. Files that an OS package owns are ignored.
+# Anything else is reported, and in a drift check (--check -e fail_on_drift=true) it fails the run,
+# so Semaphore can alert on it.
+#
+# It looks where a hand-dropped script usually lands: /usr/local/{sbin,bin,lib,etc}, /etc/cron.d,
+# /etc/systemd/system and the top of /root. It does not look in home folders or /opt.
+# Debian or Ubuntu hosts only: it asks dpkg which files a package owns.
+#
+# To try it somewhere harmless, point it at another folder:
+#   -e '{"unmanaged_watch_dirs": ["/tmp/test"], "unmanaged_root_dir": "/tmp/test"}'
+- name: Check that the playbook says which files belong on the host
+  ansible.builtin.assert:
+    that: known_files is defined
+    fail_msg: "Set known_files (the paths that belong on this host) before including unmanaged-files.yml."
+
+- name: Look for scripts, cron jobs and service units
+  ansible.builtin.find:
+    paths: "{{ unmanaged_watch_dirs | default(['/usr/local/sbin', '/usr/local/bin', '/usr/local/lib', '/usr/local/etc', '/etc/cron.d', '/etc/systemd/system']) }}"
+    file_type: file
+    recurse: true
+    hidden: true
+    excludes: ["*.pyc"]
+  register: unmanaged_found
+
+- name: Look for scripts left in root's home
+  ansible.builtin.find:
+    paths: "{{ unmanaged_root_dir | default('/root') }}"
+    patterns: ["*.sh", "*.py"]
+    hidden: true
+  register: unmanaged_root
+
+- name: List what the playbook doesn't know about
+  ansible.builtin.set_fact:
+    unmanaged_candidates: "{{ (unmanaged_found.files + unmanaged_root.files) | map(attribute='path') | list | difference(known_files) | sort }}"
+
+# Package-provided cron files (sysstat, e2scrub and so on) are not shadow scripts. dpkg-query prints
+# "package: /path" for each file a package owns and complains about the rest, so its exit code is ignored.
+- name: Ask the package manager which of them it owns
+  ansible.builtin.command:
+    argv: "{{ ['dpkg-query', '-S', '--'] + unmanaged_candidates }}"
+  register: unmanaged_owner
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: unmanaged_candidates | length > 0
+
+- name: Work out what nothing owns
+  ansible.builtin.set_fact:
+    unmanaged_extra: "{{ unmanaged_candidates | difference(unmanaged_owner.stdout_lines | default([]) | map('regex_replace', '^.*?: ', '') | list) }}"
+
+- name: Say which files nothing in this repo installs
+  ansible.builtin.debug:
+    msg: "Not installed by this repo: {{ unmanaged_extra }}"
+  when: unmanaged_extra | length > 0
+
+- name: Fail if the host has files outside the repo (drift check only)
+  ansible.builtin.assert:
+    that: unmanaged_extra | length == 0
+    fail_msg: >-
+      Files on the host that nothing in this repo installs: {{ unmanaged_extra | join(', ') }}.
+      Put them in the repo, or list them under "not installed by this playbook" with a reason,
+      or remove them.
+    success_msg: "Nothing on the host sits outside the repo."
+  when: fail_on_drift | bool and ansible_check_mode
