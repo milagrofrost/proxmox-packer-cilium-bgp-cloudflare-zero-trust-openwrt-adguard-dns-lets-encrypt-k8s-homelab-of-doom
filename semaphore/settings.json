@@ -43,13 +43,13 @@
       "contents": "default"
     },
     {
-      "name": "default - 5910178gxs",
+      "name": "default - fdmjs3rry9",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - apvtsstulg",
+      "name": "default - vnmf0qpwun",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
@@ -71,6 +71,7 @@
     {
       "name": "cloudflare-drift",
       "variables": {
+        "ACCESS_EXTRA_POLICIES": "<set in Semaphore>",
         "TF_CLI_ARGS_init": "-backend-config=path=/var/lib/semaphore/tfstate/cloudflare.tfstate",
         "TF_CLI_ARGS_plan": "-detailed-exitcode",
         "TF_VAR_cloudflare_account_id": "<set in Semaphore>",
@@ -103,11 +104,24 @@
   ],
   "templates": [
     {
+      "name": "Cloudflare access config check",
+      "app": "python",
+      "playbook": "4-zero-trust/access-config-check/check_config.py",
+      "repository": "homelab-k8s",
+      "inventory": null,
+      "variable_groups": [
+        "cloudflare-drift"
+      ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
       "name": "Cloudflare drift check",
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - 5910178gxs",
+      "inventory": "default - fdmjs3rry9",
       "variable_groups": [
         "cloudflare-drift"
       ],
@@ -185,7 +199,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - apvtsstulg",
+      "inventory": "default - vnmf0qpwun",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
@@ -196,6 +210,13 @@
     }
   ],
   "schedules": [
+    {
+      "name": "Nightly check: Cloudflare access config",
+      "template": "Cloudflare access config check",
+      "cron_utc": "40 8 * * *",
+      "active": true,
+      "run_options": {}
+    },
     {
       "name": "Nightly drift check",
       "template": "Proxmox drift check",
