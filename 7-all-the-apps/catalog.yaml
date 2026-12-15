@@ -1,0 +1,664 @@
+# A web page listing everything running in the cluster: address, ports, protocol, whether it's a web
+# app and what it's for. It asks the Kubernetes API each time, so adding or removing an app needs no
+# edit here. Read-only access, and it can't read Secrets.
+#
+# Home network only, at https://catalog.frostbit.in. It maps the whole network, so don't add a
+# TunnelBinding.
+#
+# What an app is for comes from this annotation on its Namespace (or on a Service, if one namespace
+# holds several things):
+#
+#   catalog.frostbit.in/purpose: Draws diagrams
+#
+# The PURPOSE table in the script covers what was here before the annotation. The protocol comes from
+# the Service's appProtocol, then the KNOWN_PORTS table, then from asking the port itself.
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: catalog
+  annotations:
+    catalog.frostbit.in/purpose: This page. Lists everything running in the cluster
+  name: catalog
+---
+
+
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: catalog
+  name: cloudflare-api-token-secret
+  namespace: catalog
+---
+
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app: catalog
+  name: catalog
+  namespace: catalog
+---
+
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app: catalog
+  name: catalog-read
+rules:
+- apiGroups: [""]
+  resources: [namespaces, services]
+  verbs: [list]
+- apiGroups: [apps]
+  resources: [deployments, statefulsets, daemonsets]
+  verbs: [list]
+- apiGroups: [batch]
+  resources: [cronjobs]
+  verbs: [list]
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [gateways, httproutes]
+  verbs: [list]
+- apiGroups: [networking.cfargotunnel.com]
+  resources: [tunnelbindings]
+  verbs: [list]
+---
+
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app: catalog
+  name: catalog-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: catalog-read
+subjects:
+- kind: ServiceAccount
+  name: catalog
+  namespace: catalog
+---
+
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: catalog
+  name: code
+  namespace: catalog
+data:
+  catalog.py: |
+    import html, json, os, re, ssl, sys, threading, time, urllib.request, zlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    PREFIX = "catalog.frostbit.in/"
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    API = os.environ.get("API_URL", "https://kubernetes.default.svc")
+
+    # By namespace, or namespace/service. An annotation wins over this.
+    PURPOSE = {
+        "argocd": "Applies merged changes from the repo to the cluster",
+        "changedetect": "Watches web pages and reports changes",
+        "code": "VS Code in the browser",
+        "ddns": "Keeps the public DNS record pointed at home",
+        "default/external-adguard": "AdGuard Home: DNS and ad blocking",
+        "default/external-c30": "Proxmox web console",
+        "default/external-dns-adguard": "Writes app hostnames into AdGuard DNS",
+        "default/external-router": "Router admin page",
+        "default/reflector": "Copies Secrets between namespaces",
+        "dir": "QDirStat: shows what is using space on the NFS share",
+        "draw": "Excalidraw whiteboard",
+        "esphome": "Builds and updates firmware for ESP devices",
+        "flying-k8s": "Uploads cluster metrics to a Cloudflare R2 bucket",
+        "ftp": "FTP file server",
+        "gdrive": "Nightly one-way backup of Google Drive",
+        "homeass": "Home Assistant: home automation",
+        "icloudpd": "Downloads iCloud photos",
+        "kube-system/external-hubble": "Hubble: Cilium network traffic viewer",
+        "kubernetes-dashboard": "Headlamp: Kubernetes web dashboard",
+        "lan": "WatchYourLAN: scans the network for devices",
+        "minecraft-hub": "Minecraft server with a choice of saved maps",
+        "mosquito": "Mosquitto MQTT broker for smart home devices",
+        "mybibliotheca": "Personal library of books",
+        "netatalk": "File server for old Macs",
+        "ollama": "Runs local AI models",
+        "open-webui": "Chat page for the local AI models",
+        "pairdrop": "Sends files between devices in the browser",
+        "pdf": "Stirling PDF tools",
+        "plex": "Plex media server",
+        "screenhub": "Sends video, pictures and speech to the Roku TVs",
+        "smb": "Windows file sharing (Samba)",
+        "speed": "Speedtest Tracker: records internet speed",
+        "velero": "Backs up Kubernetes objects",
+        "velero-ui": "Web page for Velero backups",
+    }
+
+    # port: (protocol, is it a web app)
+    KNOWN_PORTS = {
+        21: ("FTP", False), 80: ("HTTP", True), 139: ("SMB (NetBIOS)", False),
+        443: ("HTTPS", True), 445: ("SMB", False), 548: ("AFP", False),
+        1883: ("MQTT", False), 8006: ("HTTPS", True), 8324: ("Plex companion", False),
+        9001: ("MQTT over WebSocket", False), 11434: ("HTTP API", False),
+        25565: ("Minecraft Java", False), 32400: ("HTTP (Plex)", True),
+        32469: ("DLNA", False),
+    }
+
+    # Cluster plumbing, left out of the background list.
+    SYSTEM = {"kube-system", "cert-manager", "cilium-secrets", "cloudflare-operator-system"}
+
+
+    def api(path, optional=False):
+        headers = {}
+        context = None
+        if os.path.exists(SA + "/token"):
+            with open(SA + "/token") as f:
+                headers["Authorization"] = "Bearer " + f.read()
+            context = ssl.create_default_context(cafile=SA + "/ca.crt")
+        request = urllib.request.Request(API + path, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=10, context=context) as response:
+                return json.load(response)["items"]
+        except urllib.error.HTTPError as error:
+            if optional and error.code == 404:
+                return []
+            raise
+
+
+    def probe(host, port):
+        """Ask an unknown port what it speaks."""
+        insecure = ssl._create_unverified_context()  # only reading the reply's type
+        for scheme in ("http", "https"):
+            try:
+                with urllib.request.urlopen(f"{scheme}://{host}:{port}/", timeout=2,
+                                            context=insecure) as response:
+                    reply = response
+            except urllib.error.HTTPError as error:
+                reply = error
+            except Exception:
+                continue
+            web = "text/html" in reply.headers.get("Content-Type", "")
+            return (scheme.upper() if web else scheme.upper() + " API"), web
+        return None
+
+
+    probed = {}
+
+
+    def describe_port(service, port, routed):
+        number = port["port"]
+        transport = port.get("protocol", "TCP")
+        if port.get("appProtocol"):
+            name = port["appProtocol"].upper()
+            return name, routed or name in ("HTTP", "HTTPS")
+        if routed:
+            # A route can only reach a plain HTTP backend.
+            return "HTTP", True
+        if number in KNOWN_PORTS:
+            return KNOWN_PORTS[number]
+        if 30000 <= number <= 30009 and any(p["port"] == 21 for p in service["spec"]["ports"]):
+            return "FTP (passive data)", False
+        if transport != "TCP":
+            return transport, False
+        host = service["spec"].get("clusterIP")
+        if host and host != "None":
+            # A port that didn't answer is asked again after ten minutes.
+            found, when = probed.get((host, number), (None, 0))
+            if not found and time.time() - when > 600:
+                found = probe(host, number)
+                probed[(host, number)] = (found, time.time())
+            if found:
+                return found
+        return transport, False
+
+
+    def key(item):
+        return item["metadata"]["namespace"], item["metadata"]["name"]
+
+
+    def ranges(numbers):
+        """[21, 30000, 30001, 30002] -> ['21', '30000-30002']"""
+        out = []
+        for n in sorted(numbers):
+            if out and n == out[-1][1] + 1:
+                out[-1][1] = n
+            else:
+                out.append([n, n])
+        return [str(a) if a == b else f"{a}-{b}" for a, b in out]
+
+
+    def collect():
+        namespaces = {n["metadata"]["name"]: n["metadata"].get("annotations") or {}
+                      for n in api("/api/v1/namespaces")}
+        services = api("/api/v1/services")
+        gateway_api = "/apis/gateway.networking.k8s.io/v1"
+        gateways = {key(g): g for g in api(gateway_api + "/gateways", True)}
+        routes = api(gateway_api + "/httproutes", True)
+        bindings = api("/apis/networking.cfargotunnel.com/v1alpha1/tunnelbindings", True)
+
+        public = {}  # hostname -> (namespace, target service)
+        for binding in bindings:
+            ns = binding["metadata"]["namespace"]
+            for subject in binding.get("subjects") or []:
+                spec = subject.get("spec") or {}
+                target = re.match(r"\w+://([^./:]+)", spec.get("target") or "")
+                if spec.get("fqdn"):
+                    public[spec["fqdn"]] = (ns, target.group(1) if target else subject["name"])
+
+        hosts = {}  # (namespace, service) -> hostnames
+        for route in routes:
+            ns = route["metadata"]["namespace"]
+            names = list(route["spec"].get("hostnames") or [])
+            for parent in route["spec"].get("parentRefs") or []:
+                gateway = gateways.get((parent.get("namespace", ns), parent["name"]))
+                if gateway and not names:
+                    names += [l["hostname"] for l in gateway["spec"]["listeners"] if l.get("hostname")]
+            for rule in route["spec"].get("rules") or []:
+                for backend in rule.get("backendRefs") or []:
+                    found = hosts.setdefault((backend.get("namespace", ns), backend["name"]), set())
+                    found.update(names)
+        # A tunnel can also point straight at a service, with no route.
+        for name, target in public.items():
+            if not any(name in found for found in hosts.values()):
+                hosts.setdefault(target, set()).add(name)
+
+        rows = []
+        listed = set()
+        for service in services:
+            ns, name = key(service)
+            spec = service["spec"]
+            if name.startswith("cilium-gateway-"):
+                continue  # the front door of a route, listed with the app behind it
+            names = sorted(hosts.get((ns, name), set()))
+            kind = spec.get("type", "ClusterIP")
+            if kind not in ("LoadBalancer", "NodePort") and not names:
+                continue  # only reachable inside the cluster
+            listed.add(ns)
+            ingress = (service.get("status", {}).get("loadBalancer") or {}).get("ingress") or []
+            address = ingress[0].get("ip", "") if ingress else ""
+            app = name.removeprefix("external-") if ns in ("default", "kube-system") else ns
+            annotations = dict(namespaces.get(ns, {}), **(service["metadata"].get("annotations") or {}))
+            purpose = (annotations.get(PREFIX + "purpose")
+                       or PURPOSE.get(f"{ns}/{name}") or PURPOSE.get(ns, ""))
+            ports = {}  # (protocol, web) -> numbers
+            for port in spec.get("ports") or []:
+                described = describe_port(service, port, bool(names))
+                number = port.get("nodePort") if kind == "NodePort" else port["port"]
+                ports.setdefault(described, []).append(number)
+            for (protocol, web), numbers in ports.items():
+                rows.append({
+                    "app": app,
+                    "namespace": ns,
+                    "service": name,
+                    "purpose": purpose,
+                    "address": address,
+                    "ports": ", ".join(ranges(numbers)),
+                    "protocol": protocol,
+                    "web": web,
+                    "urls": ["https://" + n for n in names],
+                    "internet": any(n in public for n in names),
+                })
+
+        # Name the service too where one app has several.
+        for ns in {r["namespace"] for r in rows} - {"default", "kube-system"}:
+            mine = [r for r in rows if r["namespace"] == ns]
+            if len({r["service"] for r in mine}) > 1:
+                for r in mine:
+                    r["app"] = f"{ns} ({r['service']})"
+
+        background = []
+        for path, kind in (("/apis/apps/v1/deployments", "Deployment"),
+                           ("/apis/apps/v1/statefulsets", "StatefulSet"),
+                           ("/apis/apps/v1/daemonsets", "DaemonSet"),
+                           ("/apis/batch/v1/cronjobs", "CronJob")):
+            for item in api(path):
+                ns, name = key(item)
+                if ns in SYSTEM or (ns in listed and ns != "default"):
+                    continue
+                if ns == "default" and any(r["app"] == name.removeprefix("external-") for r in rows):
+                    continue
+                annotations = namespaces.get(ns, {})
+                purpose = (annotations.get(PREFIX + "purpose")
+                           or PURPOSE.get(f"{ns}/{name}") or PURPOSE.get(ns, ""))
+                background.append({"app": name if ns == "default" else ns, "name": name,
+                                   "kind": kind, "purpose": purpose})
+
+        rows.sort(key=lambda r: (r["app"], r["ports"]))
+        background.sort(key=lambda b: (b["app"], b["name"]))
+        return {"services": rows, "background": background}
+
+
+    PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Service catalog</title>
+    <style>
+    * { box-sizing: border-box }
+    body { margin: 0; min-height: 100vh; color: #eef0ff; font: 15px system-ui, sans-serif;
+      background: radial-gradient(60rem 40rem at 0 0, #5b21b655, transparent),
+        radial-gradient(50rem 40rem at 100% 10%, #0e749055, transparent),
+        radial-gradient(50rem 40rem at 50% 100%, #be185d33, transparent), #0b0b1a;
+      background-attachment: fixed }
+    .wrap { max-width: 1200px; margin: auto; padding: 2.5rem 1rem 4rem }
+    h1 { margin: 0; font-size: clamp(2.4rem, 7vw, 4.2rem); font-weight: 900; letter-spacing: -.03em;
+      background: linear-gradient(90deg, #22d3ee, #a78bfa, #f472b6, #fbbf24, #22d3ee);
+      background-size: 200% auto; -webkit-background-clip: text; background-clip: text;
+      color: transparent; animation: shine 8s linear infinite }
+    @keyframes shine { to { background-position: 200% center } }
+    .stats { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.25rem 0 }
+    .stat { padding: .7rem 1.1rem; border-radius: 14px; background: #ffffff0d; border: 1px solid #ffffff1f }
+    .stat b { display: block; font-size: 1.9rem; line-height: 1.1 }
+    .tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1.5rem }
+    input, button { font: inherit; color: inherit; border-radius: 99px; border: 1px solid #ffffff2b;
+      background: #ffffff0d; padding: .55rem 1.1rem }
+    input { flex: 1; min-width: 14rem }
+    button { cursor: pointer }
+    button[aria-pressed=true] { background: linear-gradient(90deg, #7c3aed, #db2777); border-color: transparent }
+    .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)) }
+    .card { --c: hsl(var(--h) 90% 65%); position: relative; display: flex; flex-direction: column; gap: .7rem;
+      padding: 1.1rem; border-radius: 18px; background: #15152bcc; border: 1px solid #ffffff1a;
+      border-top: 4px solid var(--c); transition: transform .18s, box-shadow .18s }
+    .card:hover { transform: translateY(-5px) scale(1.015); box-shadow: 0 14px 40px -8px var(--c) }
+    .head { display: flex; gap: .75rem; align-items: center }
+    .tile { flex: none; width: 2.8rem; height: 2.8rem; display: grid; place-items: center; border-radius: 12px;
+      font-size: 1.4rem; font-weight: 900; color: #0b0b1a;
+      background: linear-gradient(135deg, var(--c), hsl(calc(var(--h) + 60) 90% 65%)) }
+    h2, h3 { margin: 0; overflow-wrap: anywhere }
+    h2 { font-size: 1.15rem }
+    p { margin: 0; color: #b9bbe0; flex: 1 }
+    .chips { display: flex; flex-wrap: wrap; gap: .35rem }
+    .chip { padding: .2rem .6rem; border-radius: 99px; background: #ffffff14; font-size: .8rem }
+    .web { background: #10b98133; color: #6ee7b7 }
+    .out { background: #f59e0b33; color: #fcd34d }
+    .port { font-family: ui-monospace, monospace }
+    a { color: var(--c); font-weight: 600; text-decoration: none; overflow-wrap: anywhere }
+    a:hover { text-decoration: underline }
+    .missing { font-style: italic; opacity: .6 }
+    .quiet { margin: 2.5rem 0 1rem; font-size: 1.4rem }
+    [hidden] { display: none !important }
+    @media (prefers-reduced-motion: reduce) { h1 { animation: none } .card { transition: none } }
+    </style>
+    <div class="wrap">
+    <h1>Service catalog</h1>
+    <div class="tools">
+    <input type="search" id="q" placeholder="Search apps, ports, protocols..." aria-label="Search">
+    <button data-f="" aria-pressed="true">Everything</button>
+    <button data-f="web" aria-pressed="false">Web apps</button>
+    <button data-f="tunnel" aria-pressed="false">Tunnelled</button>
+    </div>
+    <main>__BODY__</main>
+    </div>
+    <script>
+    let only = ""
+    const q = document.getElementById("q")
+    function filter() {
+      for (const c of document.querySelectorAll(".card"))
+        c.hidden = !c.textContent.toLowerCase().includes(q.value.toLowerCase())
+          || (only && !c.hasAttribute("data-" + only))
+      for (const s of document.querySelectorAll("section"))
+        s.hidden = !s.querySelector(".card:not([hidden])")
+    }
+    q.oninput = filter
+    for (const b of document.querySelectorAll("button"))
+      b.onclick = () => {
+        only = b.dataset.f
+        for (const o of document.querySelectorAll("button")) o.setAttribute("aria-pressed", o === b)
+        filter()
+      }
+    // Refresh the cards without losing the search.
+    setInterval(async () => {
+      const reply = await fetch("/")
+      if (!reply.ok) return
+      const page = new DOMParser().parseFromString(await reply.text(), "text/html")
+      document.querySelector("main").replaceWith(page.querySelector("main"))
+      filter()
+    }, 60000)
+    </script>
+    """
+
+
+    def card(name, purpose, inside, flags=""):
+        e = html.escape
+        hue = zlib.crc32(name.encode()) % 360  # each app keeps its color
+        text = e(purpose) if purpose else '<span class="missing">No description yet</span>'
+        return (f'<article class="card" style="--h:{hue}"{flags}><div class="head">'
+                f'<div class="tile">{e(name[:1].upper())}</div><h2>{e(name)}</h2></div>'
+                f'<p>{text}</p>{inside}</article>')
+
+
+    def chip(text, style=""):
+        return f'<span class="chip {style}">{html.escape(text)}</span>'
+
+
+    def service_card(name, rows):
+        links = {}  # address to open -> text
+        for r in rows:
+            for url in r["urls"]:
+                links[url] = url.removeprefix("https://")
+        if not links:
+            for r in rows:
+                if r["web"] and r["address"]:
+                    scheme = "https" if r["protocol"] == "HTTPS" else "http"
+                    url = f'{scheme}://{r["address"]}:{r["ports"]}'
+                    links[url] = url.split("//")[1]
+        web = any(r["web"] for r in rows)
+        tunnel = any(r["internet"] for r in rows)
+        inside = "".join(f'<a href="{html.escape(u)}" target="_blank" rel="noopener">{html.escape(t)} &#8599;</a>'
+                         for u, t in links.items())
+        inside += '<div class="chips">' + "".join(
+            chip(f'{r["ports"]} {r["protocol"]}', "port") for r in rows) + "</div>"
+        addresses = sorted({r["address"] for r in rows if r["address"]})
+        inside += ('<div class="chips">' + (chip("Web app", "web") if web else chip("Not a web app"))
+                   + (chip("Cloudflare tunnel", "out") if tunnel else chip("No tunnel"))
+                   + "".join(chip(a, "port") for a in addresses) + "</div>")
+        flags = (" data-web" if web else "") + (" data-tunnel" if tunnel else "")
+        return card(name, rows[0]["purpose"], inside, flags)
+
+
+    def render(data):
+        apps = {}
+        for r in data["services"]:
+            apps.setdefault(r["app"], []).append(r)
+        counts = (
+            (len(apps), "services"),
+            (sum(any(r["web"] for r in rows) for rows in apps.values()), "web apps"),
+            (sum(any(r["internet"] for r in rows) for rows in apps.values()), "tunnelled"),
+            (len(data["background"]), "in the background"),
+        )
+        body = '<div class="stats">' + "".join(
+            f'<div class="stat"><b>{n}</b>{label}</div>' for n, label in counts) + "</div>"
+        body += '<section><div class="grid">' + "".join(
+            service_card(name, rows) for name, rows in apps.items()) + "</div></section>"
+        body += '<section><h3 class="quiet">Running without a port</h3><div class="grid">' + "".join(
+            card(b["name"] if b["name"] != "deploy" else b["app"], b["purpose"],
+                 '<div class="chips">' + chip(b["kind"]) + "</div>")
+            for b in data["background"]) + "</div></section>"
+        return PAGE.replace("__BODY__", body)
+
+
+    lock = threading.Lock()
+    cache = [0, None]
+
+
+    def current():
+        with lock:
+            if time.time() - cache[0] > 30:
+                cache[:] = [time.time(), collect()]
+            return cache[1]
+
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 30
+
+        def do_GET(self):
+            try:
+                if self.path == "/healthz":
+                    status, kind, body = 200, "text/plain", "ok"
+                elif self.path == "/api":
+                    status, kind, body = 200, "application/json", json.dumps(current(), indent=2)
+                elif self.path == "/":
+                    status, kind, body = 200, "text/html", render(current())
+                else:
+                    status, kind, body = 404, "text/plain", "Not found"
+            except Exception as error:
+                # Say so rather than show an empty list.
+                print("error:", error, file=sys.stderr, flush=True)
+                status, kind, body = 502, "text/plain", "Couldn't ask the Kubernetes API. See the pod's log."
+            data = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+
+    def reload_on_change():
+        """Start again when a merged change updates this file."""
+        started = os.stat(__file__).st_mtime
+        while True:
+            time.sleep(30)
+            if os.stat(__file__).st_mtime != started:
+                os.execv(sys.executable, [sys.executable, __file__])
+
+
+    if __name__ == "__main__":
+        threading.Thread(target=reload_on_change, daemon=True).start()
+        ThreadingHTTPServer(("", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
+---
+
+
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: catalog
+    service-type: internal
+  name: service
+  namespace: catalog
+spec:
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: catalog
+    port: 8080
+    targetPort: 8080
+  selector:
+    app: catalog
+  type: LoadBalancer
+---
+
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: catalog
+  name: deploy
+  namespace: catalog
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: catalog
+  template:
+    metadata:
+      labels:
+        app: catalog
+    spec:
+      serviceAccountName: catalog
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+      - image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        name: container
+        command: [python, -u, /code/catalog.py]
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - mountPath: /code
+          name: code
+          readOnly: true
+      volumes:
+      - name: code
+        configMap:
+          name: code
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: catalog
+  name: gateway
+  namespace: catalog
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: catalog.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: catalog.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-catalog
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: catalog
+  name: route
+  namespace: catalog
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: catalog
+  rules:
+  - backendRefs:
+    - name: service
+      port: 8080
+    matches: null

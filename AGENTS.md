@@ -20,6 +20,8 @@ It is **public**.
   Deployment, Gateway, HTTPRoute, TunnelBinding, as far as the app needs them. A database may have
   its own file (`mybibliotheca-db.yaml`). Don't invent files like `external.yaml`.
   `template/template.yaml` is the starting point.
+- Say what a new app is for in a `catalog.frostbit.in/purpose` annotation on its Namespace. The
+  [catalog page](7-all-the-apps/catalog.yaml) finds the rest by itself.
 - Each app has its own namespace. Persistent data goes on the NFS server, under `/nfsshare/apps/<app>`.
 - **Pin images as `name:version@sha256:…`.** `latest` upgrades an app when its pod restarts or moves,
   and without the version tag Renovate can't offer updates.
