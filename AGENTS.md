@@ -60,3 +60,14 @@ It is **public**.
 
 The dated notes in `8-claude-to-the-rescue/` explain how several of these were found. Versions and
 status in them may have moved on, so check the cluster.
+
+## Review guidelines
+
+For reviewers of pull requests, including Codex.
+
+- Treat as serious: a secret or private detail, an image without a version and digest, a new
+  `TunnelBinding` (it puts an app on the internet), or anything that would delete or orphan data.
+- Check new and changed app files against the rules above and [UPDATES.md](UPDATES.md).
+- For an image update, treat a new major version as serious, and any version change to an app with a
+  database or to Home Assistant as needing a backup first.
+- If you could not see what changed inside an image, say so. Don't guess.
