@@ -1,0 +1,39 @@
+# Deploys the daily homelab report to the Proxmox host, using the files in this folder as they are.
+#
+# In Semaphore: Task Templates -> New -> Ansible Playbook, playbook homelab-report/deploy.yml, an
+# inventory holding the host, and an SSH key for root. Run it with "Dry run" ticked first:
+# --check --diff shows exactly what would change and changes nothing. If the host already matches
+# the repo, the dry run reports changed=0.
+- name: Deploy the daily homelab report
+  hosts: all
+  become: true
+  vars:
+    install_dir: /usr/local/lib/homelab-report
+  tasks:
+    - name: Install folder exists
+      ansible.builtin.file:
+        path: "{{ install_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the report and its helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item.file }}"
+        dest: "{{ install_dir }}/{{ item.file }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { file: report.py, mode: "0755" }
+        - { file: k8s_collect.py, mode: "0644" }
+
+    # The cron file carries its own timezone line (CRON_TZ), so it is copied as it is.
+    - name: Install the cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/homelab-report.cron"
+        dest: /etc/cron.d/homelab-report
+        owner: root
+        group: root
+        mode: "0644"
