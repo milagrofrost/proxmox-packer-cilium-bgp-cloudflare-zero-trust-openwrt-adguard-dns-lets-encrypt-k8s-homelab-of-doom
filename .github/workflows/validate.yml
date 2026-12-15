@@ -1,0 +1,41 @@
+# Merging to main deploys, so check the manifests, Helm charts and repo rules first.
+# See .github/validate/validate.py. It runs on every pull request, so it can be a required check.
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # Ubuntu's own python refuses pip install.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      # helm and kustomize come with the runner.
+      - name: Install kubeconform and PyYAML
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  kubeconform.tar.gz" | sha256sum --check
+          tar -xzf kubeconform.tar.gz kubeconform
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet pyyaml==6.0.3
+      - name: Test the rules
+        run: python3 -m unittest discover .github/validate
+      - name: Validate
+        run: python3 .github/validate/validate.py

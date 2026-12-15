@@ -9,6 +9,20 @@
 
 Argo CD's page is on the home network only. Its rules are in [argocd/README.md](argocd/README.md).
 
+## Checks before merging
+
+Every pull request runs [Validate](.github/workflows/validate.yml): both Helm charts lint and render,
+every manifest is checked against the Kubernetes and CRD schemas, and the repo's rules are applied
+(pinned images, placeholder secrets, `Recreate` with volumes, host access, databases waiting for
+Sync, and which hostnames go on the internet). What is allowed through is listed in
+[rules.yaml](.github/validate/rules.yaml). Don't merge while it is red.
+
+To run it yourself, with helm, kustomize, kubeconform and PyYAML installed:
+
+    python .github/validate/validate.py
+
+After a Kubernetes upgrade, change `KUBERNETES` in [validate.py](.github/validate/validate.py).
+
 ## Which apps wait for Sync
 
 | App | Why | Before pressing Sync |
