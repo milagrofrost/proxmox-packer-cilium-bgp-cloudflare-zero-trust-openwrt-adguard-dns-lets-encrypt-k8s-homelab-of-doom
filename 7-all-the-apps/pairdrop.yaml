@@ -1,0 +1,135 @@
+# PairDrop: open the same page on two devices and drag files from one to the other.
+#
+# Files go browser to browser, so there is nothing to store or back up.
+# It has no login of its own. The TunnelBinding puts it on the internet, so it relies on the
+# Cloudflare Access sign-in for the domain.
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: pairdrop
+  name: pairdrop
+---
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: pairdrop
+  name: cloudflare-api-token-secret
+  namespace: pairdrop
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: pairdrop
+    service-type: internal
+  name: service
+  namespace: pairdrop
+spec:
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: pairdrop
+    port: 3000
+    targetPort: 3000
+  selector:
+    app: pairdrop
+  type: LoadBalancer
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: pairdrop
+  name: deploy
+  namespace: pairdrop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pairdrop
+  template:
+    metadata:
+      labels:
+        app: pairdrop
+    spec:
+      containers:
+      - name: pairdrop
+        image: ghcr.io/schlagmichdoch/pairdrop:v1.11.3@sha256:14f2f9da12c7c26708b0077ca1c425a2bef799c333408baf0540ca4d7a9f0205
+        env:
+        - name: TZ
+          value: America/New_York
+        ports:
+        - containerPort: 3000
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 3000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: pairdrop
+  name: gateway
+  namespace: pairdrop
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: pairdrop.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: pairdrop.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-pairdrop
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: pairdrop
+  name: route
+  namespace: pairdrop
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: pairdrop
+  rules:
+  - backendRefs:
+    - name: service
+      port: 3000
+    matches: null
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: pairdrop
+  name: tunnel
+  namespace: pairdrop
+subjects:
+- name: gateway
+  spec:
+    fqdn: pairdrop.frostbit.in
+    target: http://cilium-gateway-gateway.pairdrop.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
