@@ -34,3 +34,5 @@ When it fails, the message names the files. For each one, do one of these:
   two end with. Without `known_files` the check stops with a message, instead of passing silently.
 - **Trying it somewhere harmless:** point it at a test folder with
   `-e '{"unmanaged_watch_dirs": ["/tmp/test"], "unmanaged_root_dir": "/tmp/test"}'`.
+- **Tests:** `ansible/test-unmanaged-files.sh` plants stray files in a temp folder and checks all of the
+  above. It runs on every pull request that touches `ansible/`.
