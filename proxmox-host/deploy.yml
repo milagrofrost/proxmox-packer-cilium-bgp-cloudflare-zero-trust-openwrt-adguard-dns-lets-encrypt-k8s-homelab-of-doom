@@ -1,0 +1,30 @@
+# Deploys the Proxmox host's own backup check and cron jobs, using the files in this folder as they are.
+# (The daily report has its own playbook in ../homelab-report.)
+#
+# In Semaphore: Task Templates -> New -> Ansible Playbook, playbook proxmox-host/deploy.yml, an
+# inventory holding the host, and an SSH key for root. Run it with "Dry run" ticked first:
+# --check --diff shows exactly what would change and changes nothing. If the host already matches
+# the repo, the dry run reports changed=0.
+- name: Deploy the Proxmox host's backup check and cron jobs
+  hosts: all
+  become: true
+  tasks:
+    - name: Install the check that the Pi's backups ran
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/apps-backup-check.sh"
+        dest: /usr/local/sbin/apps-backup-check.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    # cron ignores file names with a dot, so each .cron file here is installed without the extension.
+    - name: Install the cron entries
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}.cron"
+        dest: "/etc/cron.d/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - apps-backup-check
+        - pve-host-config-backup

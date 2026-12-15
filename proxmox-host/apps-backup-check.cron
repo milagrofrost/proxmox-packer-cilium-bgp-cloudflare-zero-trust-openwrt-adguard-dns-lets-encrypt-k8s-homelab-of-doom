@@ -1,0 +1,4 @@
+# Alert if the Pi's nightly app backup or the database copies stop working
+CRON_TZ=America/New_York
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 8 * * * root /usr/local/sbin/apps-backup-check.sh >> /var/log/apps-backup-check.log 2>&1

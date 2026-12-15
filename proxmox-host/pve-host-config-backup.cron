@@ -1,0 +1,2 @@
+# Nightly archive of host config; VM backups do not include these files
+30 1 * * * root mountpoint -q /mnt/pve/pi-backups && tar czf /mnt/pve/pi-backups/host-config/host-config-$(date +\%F).tar.gz -C / etc/pve etc/fstab etc/network/interfaces etc/hosts 2>/dev/null; find /mnt/pve/pi-backups/host-config -name 'host-config-*.tar.gz' -mtime +14 -delete
