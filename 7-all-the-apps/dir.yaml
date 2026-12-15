@@ -117,6 +117,9 @@ metadata:
   namespace: dir
 spec:
   replicas: 1
+  # Stop the old pod first, so two copies never share the same files.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: dir
