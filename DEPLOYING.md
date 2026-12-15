@@ -12,7 +12,7 @@ straight after; the nightly check below notices when you forget.
 | VM template | Proxmox | [1-packer](1-packer) | Packer, by hand | |
 | The 3 VMs | Proxmox | [2-terraform](2-terraform) | Terraform, by hand or Semaphore | Semaphore: nightly `plan` |
 | Cloudflare Access | Cloudflare | [4-zero-trust](4-zero-trust) | Terraform, by hand | daily [access check](4-zero-trust/access-check/README.md) |
-| Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook | Semaphore: nightly dry run |
+| Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook in [proxmox-host](proxmox-host) | Semaphore: nightly dry run |
 | Backup check, config backup | Proxmox host | [proxmox-host](proxmox-host) | Ansible playbook | same |
 | Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
 | Semaphore itself | Raspberry Pi | [semaphore](semaphore) | `install.sh`, once | its backup is checked daily |
@@ -26,8 +26,8 @@ schedule, a history, and a message when something differs. Start by hand and add
 
 ```bash
 cd 2-terraform/files && terraform plan                  # apply when the plan is what you expect
-ansible-playbook -i HOST, -u root homelab-report/deploy.yml --check --diff   # dry run: changes nothing
-ansible-playbook -i HOST, -u root homelab-report/deploy.yml                  # deploy
+ansible-playbook -i HOST, -u root proxmox-host/deploy.yml --check --diff   # dry run: changes nothing
+ansible-playbook -i HOST, -u root proxmox-host/deploy.yml                  # deploy
 ```
 
 For the Pi use your own sudo user instead of `root`, and add `--ask-become-pass`. Each folder's README

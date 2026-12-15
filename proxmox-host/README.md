@@ -28,5 +28,6 @@ DRY=1 /usr/local/sbin/apps-backup-check.sh    # run the check and print the resu
   separate script that isn't in this repo, because it deals with a mail credential.
 - **The config backup is skipped if its storage isn't mounted**, so a missing drive can't fill the boot disk.
 - **Keep the host and the repo in step.** Change the file here, then deploy it. [`deploy.yml`](deploy.yml)
-  is meant for a [Semaphore](../semaphore/README.md) Ansible template: tick "Dry run" first, and if the host
+  puts everything this repo installs on the host: these two jobs and the [daily report](../homelab-report/README.md).
+  It is meant for a [Semaphore](../semaphore/README.md) Ansible template: tick "Dry run" first, and if the host
   already matches the repo it reports `changed=0`.
