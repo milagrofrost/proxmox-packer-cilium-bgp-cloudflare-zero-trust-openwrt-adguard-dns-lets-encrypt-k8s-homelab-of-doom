@@ -9,10 +9,10 @@ It is **public**.
 - **No secrets or private details.** No tokens, keys, passwords, claim codes or email addresses. Scan
   what you are about to commit, and **stop** on a hit until you have checked it. A push once went
   through despite one.
-- Ask before pushing, applying to the cluster, rebooting, deleting data or publishing anything to the
-  internet.
-- The app manifests are meant to match what is deployed. Change the repo and the cluster together,
-  and run `kubectl diff` first.
+- Ask before pushing, merging, applying to the cluster, rebooting, deleting data or publishing
+  anything to the internet.
+- **Merging to `main` deploys.** Argo CD applies most apps by itself; read [UPDATES.md](UPDATES.md)
+  before changing one. Change apps through a pull request, not with `kubectl apply`.
 
 ## Adding or changing an app (`7-all-the-apps/`)
 
@@ -21,7 +21,13 @@ It is **public**.
   its own file (`mybibliotheca-db.yaml`). Don't invent files like `external.yaml`.
   `template/template.yaml` is the starting point.
 - Each app has its own namespace. Persistent data goes on the NFS server, under `/nfsshare/apps/<app>`.
-- **Pin images by digest.** `latest` upgrades an app when its pod restarts or moves to another node.
+- **Pin images as `name:version@sha256:…`.** `latest` upgrades an app when its pod restarts or moves,
+  and without the version tag Renovate can't offer updates.
+- A new file becomes an Argo CD app by itself and applies on merge. If the app has a database, add it
+  to the manual list in `argocd/apps/apps.yaml` in the same pull request.
+- A Deployment that mounts a volume uses `strategy: Recreate`.
+- A placeholder other than `Secret` data needs an `ignoreDifferences` entry in
+  `argocd/apps/apps.yaml`, or a sync writes it over the real value.
 - The `cloudflare-api-token-secret` in each file is a placeholder that reflector fills from
   `default`. Real secrets are created by hand and never committed.
 - LoadBalancer addresses come from the Cilium pool in `3-k8s-setup/files/lb-pool.yaml`.
@@ -45,7 +51,7 @@ It is **public**.
   of Kubernetes, Cilium and Gateway API move together.
 - Check certificate expiry before rebooting a node.
 - Home Assistant uses host networking and keeps SQLite on NFS, which has been corrupted more than
-  once. Back it up before stopping it. A rolling restart may stall while the old pod holds the port.
+  once. Back it up before stopping it.
 - Home Assistant is a plain container, so it has no add-ons. Its configuration lives on the NFS
   share, not in this repo.
 - Velero backups do **not** include the app data on NFS.

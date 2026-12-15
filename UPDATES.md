@@ -1,0 +1,50 @@
+# How updates work
+
+**Merging to `main` is deploying.** Argo CD watches this repo and applies what is merged.
+
+1. [Renovate](renovate.json) opens a pull request when a pinned image has a newer version.
+2. You read it and merge it.
+3. Argo CD applies it within a few minutes. Some apps wait for **Sync** (see below).
+4. The daily health report lists waiting updates and anything that differs from the repo.
+
+Argo CD's page is on the home network only. Its rules are in [argocd/README.md](argocd/README.md).
+
+## Which apps wait for Sync
+
+| App | Why | Before pressing Sync |
+|---|---|---|
+| `homeass` | A new version can change its database | Back up |
+| `mybibliotheca`, `mybibliotheca-db` | The same | Back up |
+| `plex` | The same | Check last night's snapshot of its folder |
+| `gdrive` | Sometimes applied by hand before merging | Check that `main` has the latest |
+
+Every other app in `7-all-the-apps` applies on merge. Most restart, with a short outage.
+
+To back up Home Assistant and mybibliotheca right now, run this on the control plane:
+
+    sudo /usr/local/sbin/app-db-dumps.sh
+
+## Reading a Renovate pull request
+
+- A **digest** update is a rebuild of the same version. It is low risk.
+- A **version** update deserves a look at the release notes, above all for apps with data.
+- A **major** version is only offered after you tick it on the Dependency Dashboard issue. A new
+  postgres major can't read the old data without a migration, and mosquitto 2 refuses anonymous
+  clients unless configured to allow them.
+- Closing a pull request tells Renovate to skip that update.
+- Images with no version tag are never updated.
+
+## Rolling back
+
+Revert the pull request. Argo CD applies the old image, or offers it for Sync.
+
+For an app with a database this may not be enough: if the new version changed the data, restore it
+from a backup too. Restore steps have not been written or tested yet.
+
+## Still done by hand
+
+- The `gateways` Helm chart (`7-all-the-apps/gateways-with-https-backends`), so merging its `nginx`
+  update changes nothing in the cluster.
+- Cluster parts in `3-k8s-setup`. Read the upgrade notes first.
+- Argo CD itself: `kubectl apply --server-side -k argocd/install`.
+- Removing things. Nothing is pruned, so deleting from the repo leaves it running.
