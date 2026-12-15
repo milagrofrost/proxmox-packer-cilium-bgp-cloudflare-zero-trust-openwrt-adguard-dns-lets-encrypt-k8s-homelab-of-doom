@@ -17,7 +17,8 @@ It is **public**.
   `homelab-report/`, `proxmox-host/` and `pi/`, and is deployed with Semaphore or `ansible-playbook`
   (see [DEPLOYING.md](DEPLOYING.md)). Don't edit or add scripts on a host by hand: change the repo,
   merge, dry-run with `--check --diff`, then deploy. If something must be fixed live, put the same
-  change in the repo straight after.
+  change in the repo straight after. A script, cron job or service unit on a host that nothing in the
+  repo installs fails the nightly check.
 
 ## Adding or changing an app (`7-all-the-apps/`)
 

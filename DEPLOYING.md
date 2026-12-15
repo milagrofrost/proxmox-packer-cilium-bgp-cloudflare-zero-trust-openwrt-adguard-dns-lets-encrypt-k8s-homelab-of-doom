@@ -42,8 +42,9 @@ press Run.
 A dry run shows what would change and changes nothing. Add `-e fail_on_drift=true` and it also
 **fails** when a host differs from the repo, so something can alert on it. Schedule that nightly in
 Semaphore (arguments `--check --diff --extra-vars=fail_on_drift=true`) and a script someone edited on
-a server shows up the next morning. It checks the files each playbook installs, not everything on
-the machine.
+a server shows up the next morning. The Pi and Proxmox playbooks also flag scripts, cron jobs and
+service units that nothing in the repo installs, so a file dropped on a host by hand is caught too
+(see [ansible/](ansible/README.md)).
 
 ## What isn't in the repo
 

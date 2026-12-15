@@ -15,12 +15,38 @@
 #   --check --diff -e fail_on_drift=true
 # A difference then fails the run, so it can alert, instead of only showing in the log.
 # A normal deploy ignores the option.
+#
+# The same dry run also looks for scripts, cron jobs and service units on the Pi that nothing here
+# installs (see ../ansible/README.md). known_files below is the list of what belongs there.
 - name: Deploy the Pi's backup and watch scripts
   hosts: all
   become: true
   vars:
     deploy_semaphore_backup: true
     fail_on_drift: false
+    # Every file that belongs in the places the stray-file check looks. Add a file here when you
+    # add it to this playbook, or with a reason if it is on the Pi on purpose but not installed here.
+    known_files:
+      # Installed by this playbook
+      - /usr/local/sbin/apps-backup.sh
+      - /usr/local/sbin/photos-backup.sh
+      - /usr/local/sbin/pi_health.py
+      - /usr/local/sbin/pi_verify.py
+      - /usr/local/sbin/pi_watch.sh
+      - /usr/local/sbin/semaphore-backup.sh
+      - /usr/local/etc/photos-backup.exclude
+      - /etc/cron.d/apps-backup
+      - /etc/cron.d/homelab-health
+      - /etc/cron.d/photos-backup
+      - /etc/cron.d/semaphore-backup
+      # Not installed by this playbook, and why
+      - /usr/local/sbin/rsync_tmbackup.sh                       # third party, see pi/README.md
+      - /etc/systemd/system/semaphore.service                   # installed by semaphore/install.sh
+      - /etc/systemd/system/semaphore.service.d/telegram.conf   # turns on Semaphore's Telegram alerts
+      - /etc/systemd/system/avionmqtt.service                   # the Avi-on lights bridge; not in the repo yet
+      - /root/do-upgrade.sh                                     # one-off apt upgrade helper; not in the repo
+      - /root/usb-clean.sh                                      # one-off cleanup of old backups, already run
+      - /etc/systemd/system/getty@tty1.service.d/noclear.conf   # Raspberry Pi OS default: keeps console text after login
   tasks:
     - name: Look for rsync-time-backup
       ansible.builtin.stat:
@@ -108,3 +134,6 @@
       vars:
         drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron] }}"
       when: fail_on_drift | bool and ansible_check_mode
+
+    - name: Look for files on the Pi that this repo doesn't install
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"

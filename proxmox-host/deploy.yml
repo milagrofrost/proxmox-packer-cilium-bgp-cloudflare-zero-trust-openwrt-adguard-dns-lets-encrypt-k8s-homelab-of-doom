@@ -10,11 +10,30 @@
 #   --check --diff -e fail_on_drift=true
 # A difference then fails the run, so it can alert, instead of only showing in the log.
 # A normal deploy ignores the option.
+#
+# The same dry run also looks for scripts, cron jobs and service units on the host that nothing here
+# installs (see ../ansible/README.md). known_files below is the list of what belongs there, including
+# what ../homelab-report/deploy.yml installs, since it is the same host.
 - name: Deploy the Proxmox host's backup check and cron jobs
   hosts: all
   become: true
   vars:
     fail_on_drift: false
+    # Every file that belongs in the places the stray-file check looks. Add a file here when you
+    # add it to a playbook, or with a reason if it is on the host on purpose but not installed.
+    known_files:
+      # Installed by this playbook
+      - /usr/local/sbin/apps-backup-check.sh
+      - /etc/cron.d/apps-backup-check
+      - /etc/cron.d/pve-host-config-backup
+      # Installed by ../homelab-report/deploy.yml
+      - /usr/local/lib/homelab-report/report.py
+      - /usr/local/lib/homelab-report/k8s_collect.py
+      - /etc/cron.d/homelab-report
+      # Not installed by either playbook, and why
+      - /usr/local/sbin/setup-gmail-relay.sh                    # one-time mail relay setup, kept out of the repo
+      - /usr/local/lib/homelab-report/test_report.py            # the report's tests: in homelab-report/, not deployed
+      - /usr/local/lib/homelab-report/test_stage2.py
   tasks:
     - name: Install the check that the Pi's backups ran
       ansible.builtin.copy:
@@ -46,3 +65,6 @@
       vars:
         drift_results: "{{ [drift_script, drift_cron] }}"
       when: fail_on_drift | bool and ansible_check_mode
+
+    - name: Look for files on the host that this repo doesn't install
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"
