@@ -11,8 +11,9 @@ Renovate opens a pull request, a person merges it, Argo CD applies it.
   `RespectIgnoreDifferences=true`. Any other placeholder (`claim-…`, `xxxx`) needs its own entry in
   `ignoreDifferences` before the app is synced, as `PLEX_CLAIM` has.
 - **No pruning.** Removing something from the repo does not delete it from the cluster.
-- **Every app is on manual sync.** Back up apps with data (Home Assistant, mybibliotheca and the like)
-  before pressing Sync.
+- **Merged changes apply by themselves**, except for `homeass`, `mybibliotheca`, `mybibliotheca-db`,
+  `plex`, `mosquito` and `gdrive`, which wait for **Sync**. Back up apps with databases before
+  pressing it. The list is in `apps/apps.yaml`. Changes made by hand are not reverted.
 - **Cluster parts stay manual:** Cilium, Gateway API, address pools and everything in `3-k8s-setup`.
 - The web page is on the home network only. Don't add a `TunnelBinding`.
 
@@ -31,6 +32,5 @@ in, then delete that Secret.
 
 ## Still to do
 
-- Sync the apps whose images only gained a version tag. Each sync restarts that app.
 - `mosquito` fails to sync its `pool-mqtt` address pool; its other objects sync.
 - The `gateways` chart, which was installed with Helm, is not in Argo CD yet.

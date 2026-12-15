@@ -45,6 +45,17 @@ spec:
         jqPathExpressions:
         - '.spec.template.spec.containers[].env[]? | select(.name == "PLEX_CLAIM") | .value'
       syncPolicy:
-        # No "automated" block, so nothing changes until someone presses Sync. Nothing is pruned.
+        # Manual unless the patch below turns on automatic sync. Nothing is ever pruned.
         syncOptions:
         - RespectIgnoreDifferences=true
+  # Merged changes apply by themselves, except for the apps listed here. These wait for Sync:
+  # their data can change in ways a revert won't undo (back up first), mosquito has an address pool
+  # that fails to sync, and gdrive is sometimes applied by hand before it's merged.
+  templatePatch: |
+    {{- if not (has .path.filename (list "homeass.yaml" "mybibliotheca.yaml" "mybibliotheca-db.yaml" "plex.yaml" "mosquito.yaml" "gdrive.yaml")) }}
+    spec:
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: false
+    {{- end }}
