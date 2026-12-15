@@ -1,0 +1,229 @@
+{
+  "_about": "A record of this Semaphore project's settings, with secrets removed. It is not a backup: backup.sh saves the database. Regenerate it with export-settings.py.",
+  "project": {
+    "name": "homelab",
+    "max_parallel_tasks": 2,
+    "alerts": true
+  },
+  "keys": [
+    {
+      "name": "None",
+      "type": "none"
+    },
+    {
+      "name": "TF_VAR_proxmox_api_token_secret",
+      "type": "string"
+    },
+    {
+      "name": "proxmox-ssh",
+      "type": "ssh"
+    }
+  ],
+  "repositories": [
+    {
+      "name": "homelab-k8s",
+      "url": "https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git",
+      "branch": "main",
+      "key": "None"
+    }
+  ],
+  "inventories": [
+    {
+      "name": "default",
+      "type": "terraform-workspace",
+      "key": null,
+      "contents": "default"
+    },
+    {
+      "name": "default - 6orxppwbuo",
+      "type": "terraform-workspace",
+      "key": null,
+      "contents": "default"
+    },
+    {
+      "name": "pi",
+      "type": "static",
+      "key": "proxmox-ssh",
+      "contents": "[pi]\n<ip> ansible_user=<user>"
+    },
+    {
+      "name": "proxmox-host",
+      "type": "static",
+      "key": "proxmox-ssh",
+      "contents": "[proxmox]\n<ip>"
+    }
+  ],
+  "variable_groups": [
+    {
+      "name": "drift-check",
+      "variables": {
+        "TF_CLI_ARGS_plan": "-detailed-exitcode"
+      }
+    },
+    {
+      "name": "proxmox-terraform",
+      "variables": {
+        "TF_CLI_ARGS_init": "-backend-config=path=/var/lib/semaphore/tfstate/homelab.tfstate",
+        "TF_VAR_k8s_master_ip": "<set in Semaphore>",
+        "TF_VAR_k8s_worker_ips": "<set in Semaphore>",
+        "TF_VAR_proxmox_api_token_id": "<set in Semaphore>",
+        "TF_VAR_proxmox_host_ip": "<set in Semaphore>",
+        "TF_VAR_pve_node_name": "<set in Semaphore>",
+        "TF_VAR_storage_pool_name": "<set in Semaphore>",
+        "TF_VAR_subnet_gw": "<set in Semaphore>",
+        "TF_VAR_subnet_mask": "<set in Semaphore>",
+        "TF_VAR_template_name": "<set in Semaphore>",
+        "TF_VAR_vm_password": "<set in Semaphore>",
+        "TF_VAR_vm_username": "<set in Semaphore>"
+      }
+    }
+  ],
+  "templates": [
+    {
+      "name": "Deploy Pi scripts",
+      "app": "ansible",
+      "playbook": "pi/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "pi",
+      "variable_groups": [],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Deploy Proxmox host scripts",
+      "app": "ansible",
+      "playbook": "proxmox-host/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "proxmox-host",
+      "variable_groups": [],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Deploy homelab report",
+      "app": "ansible",
+      "playbook": "homelab-report/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "proxmox-host",
+      "variable_groups": [],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Drift check: Pi scripts",
+      "app": "ansible",
+      "playbook": "pi/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "pi",
+      "variable_groups": [],
+      "arguments": [
+        "--check",
+        "--diff",
+        "--extra-vars=fail_on_drift=true"
+      ],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Drift check: Proxmox host scripts",
+      "app": "ansible",
+      "playbook": "proxmox-host/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "proxmox-host",
+      "variable_groups": [],
+      "arguments": [
+        "--check",
+        "--diff",
+        "--extra-vars=fail_on_drift=true"
+      ],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Drift check: homelab report",
+      "app": "ansible",
+      "playbook": "homelab-report/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "proxmox-host",
+      "variable_groups": [],
+      "arguments": [
+        "--check",
+        "--diff",
+        "--extra-vars=fail_on_drift=true"
+      ],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Proxmox Terraform",
+      "app": "terraform",
+      "playbook": "2-terraform/files",
+      "repository": "homelab-k8s",
+      "inventory": "default",
+      "variable_groups": [
+        "proxmox-terraform"
+      ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Proxmox drift check",
+      "app": "terraform",
+      "playbook": "2-terraform/files",
+      "repository": "homelab-k8s",
+      "inventory": "default - 6orxppwbuo",
+      "variable_groups": [
+        "proxmox-terraform",
+        "drift-check"
+      ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    }
+  ],
+  "schedules": [
+    {
+      "name": "Nightly drift check",
+      "template": "Proxmox drift check",
+      "cron_utc": "0 8 * * *",
+      "active": true,
+      "run_options": {
+        "plan": true
+      }
+    },
+    {
+      "name": "Nightly drift: Pi scripts",
+      "template": "Drift check: Pi scripts",
+      "cron_utc": "30 8 * * *",
+      "active": true,
+      "run_options": {
+        "diff": true,
+        "dry_run": true
+      }
+    },
+    {
+      "name": "Nightly drift: Proxmox host scripts",
+      "template": "Drift check: Proxmox host scripts",
+      "cron_utc": "20 8 * * *",
+      "active": true,
+      "run_options": {
+        "diff": true,
+        "dry_run": true
+      }
+    },
+    {
+      "name": "Nightly drift: homelab report",
+      "template": "Drift check: homelab report",
+      "cron_utc": "10 8 * * *",
+      "active": true,
+      "run_options": {
+        "diff": true,
+        "dry_run": true
+      }
+    }
+  ]
+}
