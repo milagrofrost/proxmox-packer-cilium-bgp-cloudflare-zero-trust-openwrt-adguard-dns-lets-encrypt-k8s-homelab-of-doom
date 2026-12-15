@@ -1,11 +1,27 @@
+variable "proxmox_api_token_id" {
+  type        = string
+  default     = null
+  description = "Proxmox API token ID (ex: terraform@pve!mytoken). Preferred over a password."
+}
+
+variable "proxmox_api_token_secret" {
+  type        = string
+  default     = null
+  sensitive   = true
+  description = "Secret for the Proxmox API token"
+}
+
 variable "proxmox_username" {
   type        = string
-  description = "Your linux session username"
+  default     = null
+  description = "Proxmox user (ex: root@pam). Only if you are not using an API token."
 }
 
 variable "proxmox_password" {
   type        = string
-  description = "Your linux session password"
+  default     = null
+  sensitive   = true
+  description = "Password for that user. Only if you are not using an API token."
 }
 
 variable "vm_username" {
