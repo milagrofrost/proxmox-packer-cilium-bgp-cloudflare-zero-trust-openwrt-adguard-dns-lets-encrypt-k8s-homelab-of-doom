@@ -11,6 +11,14 @@
       "type": "none"
     },
     {
+      "name": "TF_VAR_allowed_emails",
+      "type": "string"
+    },
+    {
+      "name": "TF_VAR_cloudflare_api_token",
+      "type": "string"
+    },
+    {
       "name": "TF_VAR_proxmox_api_token_secret",
       "type": "string"
     },
@@ -35,7 +43,13 @@
       "contents": "default"
     },
     {
-      "name": "default - 6orxppwbuo",
+      "name": "default - 5910178gxs",
+      "type": "terraform-workspace",
+      "key": null,
+      "contents": "default"
+    },
+    {
+      "name": "default - apvtsstulg",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
@@ -54,6 +68,15 @@
     }
   ],
   "variable_groups": [
+    {
+      "name": "cloudflare-drift",
+      "variables": {
+        "TF_CLI_ARGS_init": "-backend-config=path=/var/lib/semaphore/tfstate/cloudflare.tfstate",
+        "TF_CLI_ARGS_plan": "-detailed-exitcode",
+        "TF_VAR_cloudflare_account_id": "<set in Semaphore>",
+        "TF_VAR_cloudflare_zone": "<set in Semaphore>"
+      }
+    },
     {
       "name": "drift-check",
       "variables": {
@@ -80,6 +103,19 @@
   ],
   "templates": [
     {
+      "name": "Cloudflare drift check",
+      "app": "terraform",
+      "playbook": "4-zero-trust/terraform",
+      "repository": "homelab-k8s",
+      "inventory": "default - 5910178gxs",
+      "variable_groups": [
+        "cloudflare-drift"
+      ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
       "name": "Deploy Pi scripts",
       "app": "ansible",
       "playbook": "pi/deploy.yml",
@@ -94,17 +130,6 @@
       "name": "Deploy Proxmox host scripts",
       "app": "ansible",
       "playbook": "proxmox-host/deploy.yml",
-      "repository": "homelab-k8s",
-      "inventory": "proxmox-host",
-      "variable_groups": [],
-      "arguments": [],
-      "ask_for_arguments_at_run": false,
-      "suppress_success_alerts": false
-    },
-    {
-      "name": "Deploy homelab report",
-      "app": "ansible",
-      "playbook": "homelab-report/deploy.yml",
       "repository": "homelab-k8s",
       "inventory": "proxmox-host",
       "variable_groups": [],
@@ -143,21 +168,6 @@
       "suppress_success_alerts": false
     },
     {
-      "name": "Drift check: homelab report",
-      "app": "ansible",
-      "playbook": "homelab-report/deploy.yml",
-      "repository": "homelab-k8s",
-      "inventory": "proxmox-host",
-      "variable_groups": [],
-      "arguments": [
-        "--check",
-        "--diff",
-        "--extra-vars=fail_on_drift=true"
-      ],
-      "ask_for_arguments_at_run": false,
-      "suppress_success_alerts": false
-    },
-    {
       "name": "Proxmox Terraform",
       "app": "terraform",
       "playbook": "2-terraform/files",
@@ -175,7 +185,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - 6orxppwbuo",
+      "inventory": "default - apvtsstulg",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
@@ -209,16 +219,6 @@
       "name": "Nightly drift: Proxmox host scripts",
       "template": "Drift check: Proxmox host scripts",
       "cron_utc": "20 8 * * *",
-      "active": true,
-      "run_options": {
-        "diff": true,
-        "dry_run": true
-      }
-    },
-    {
-      "name": "Nightly drift: homelab report",
-      "template": "Drift check: homelab report",
-      "cron_utc": "10 8 * * *",
       "active": true,
       "run_options": {
         "diff": true,
