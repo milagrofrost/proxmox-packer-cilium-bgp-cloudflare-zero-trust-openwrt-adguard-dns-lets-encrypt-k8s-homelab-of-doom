@@ -167,6 +167,45 @@ class GroupDiffers(unittest.TestCase):
         self.assertIn("Default Group", "\n".join(lines))
 
 
+class ExtraPolicies(unittest.TestCase):
+    """Policies added on purpose are named in ACCESS_EXTRA_POLICIES."""
+
+    policies = f"/accounts/{ACCOUNT}/access/apps/{APP_ID}/policies"
+
+    def world(self, *names):
+        world = good_world()
+        for name in names:
+            world[self.policies].append({"id": "x-" + name, "name": name, "decision": "bypass", "include": []})
+        return world
+
+    def test_a_listed_extra_policy_is_accepted_and_mentioned(self):
+        status, lines = check(self.world("home-bypass"), ACCESS_EXTRA_POLICIES="home-bypass")
+        self.assertEqual(status, 0, lines)
+        self.assertIn("home-bypass", lines[0])
+
+    def test_an_unlisted_extra_policy_is_still_flagged_and_the_listed_one_is_not(self):
+        status, lines = check(self.world("home-bypass", "Added by hand"), ACCESS_EXTRA_POLICIES="home-bypass")
+        self.assertEqual(status, 1)
+        text = "\n".join(lines[1:])
+        self.assertIn("Added by hand", text)
+        self.assertNotIn("home-bypass", text)
+
+    def test_without_the_setting_an_extra_policy_is_flagged(self):
+        self.assertEqual(check(self.world("home-bypass"))[0], 1)
+
+    def test_names_are_matched_exactly(self):
+        self.assertEqual(check(self.world("home-bypass"), ACCESS_EXTRA_POLICIES="Home-Bypass")[0], 1)
+
+    def test_a_listed_policy_that_is_not_there_is_fine(self):
+        self.assertEqual(check(ACCESS_EXTRA_POLICIES="home-bypass")[0], 0)
+
+    def test_the_list_may_have_spaces_and_blanks(self):
+        self.assertEqual(cc.parse_names(" a , ,b,, "), {"a", "b"})
+        self.assertEqual(cc.parse_names(None), set())
+        self.assertEqual(cc.parse_names(""), set())
+        self.assertEqual(check(self.world("a", "b"), ACCESS_EXTRA_POLICIES=" a , ,b,, ")[0], 0)
+
+
 class AppAndPolicyDiffer(unittest.TestCase):
     policies = f"/accounts/{ACCOUNT}/access/apps/{APP_ID}/policies"
 

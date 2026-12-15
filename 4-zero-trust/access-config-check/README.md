@@ -14,6 +14,7 @@ It reads the same four variables Terraform does:
     export TF_VAR_cloudflare_account_id=...
     export TF_VAR_cloudflare_zone=example.com
     export TF_VAR_allowed_emails='[{email={email="..."}}]'
+    export ACCESS_EXTRA_POLICIES=...            # optional, see below
     python3 check_config.py
 
 Exit `0` means everything matches, `1` means something differs (each line says what), `2` means the
@@ -24,6 +25,13 @@ check itself couldn't run. Python 3 is enough, nothing to install.
 Make a template of type Python (or Bash running `python3`) for `4-zero-trust/access-config-check/check_config.py`,
 with the variable group your Terraform drift check already uses, and give it a schedule. Any non-zero exit
 fails the run, which sends the alert. See [semaphore](../../semaphore/README.md).
+
+## Policies you added on purpose
+
+A policy on the application that Terraform doesn't create, such as a bypass for your home network, is
+flagged. To say it belongs, list its name (comma-separated if there are several) in
+`ACCESS_EXTRA_POLICIES`, in the Semaphore variable group. Any other new policy is still flagged. It
+matches names only, so it won't notice if a listed policy's rules change.
 
 ## The token
 

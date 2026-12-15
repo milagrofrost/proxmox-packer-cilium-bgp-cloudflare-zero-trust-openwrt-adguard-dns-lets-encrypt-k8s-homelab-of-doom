@@ -7,8 +7,9 @@ compares them with ../terraform/main.tf and the list of allowed emails. It chang
 Exit status: 0 everything matches, 1 something differs (the output says what), 2 the check itself
 didn't work (not configured, or the API wouldn't answer), which says nothing about Cloudflare.
 
-It reads the same four variables Terraform does. The output names any unexpected address, so keep
-it out of public logs.
+It reads the same four variables Terraform does. A fifth, ACCESS_EXTRA_POLICIES, is optional: a
+comma-separated list of names of policies on the application that are there on purpose (such as a
+bypass for the home network). The output names any unexpected address, so keep it out of public logs.
 """
 import json
 import os
@@ -28,6 +29,9 @@ APP_TYPE = "self_hosted"
 SESSION = "24h"
 POLICY_NAME = "Default Policy"
 POLICY_DECISION = "allow"
+
+# Optional. See the top of this file.
+EXTRA_POLICIES = "ACCESS_EXTRA_POLICIES"
 
 NEEDED = (
     "TF_VAR_cloudflare_api_token",
@@ -118,6 +122,11 @@ def parse_emails(text):
     return emails
 
 
+def parse_names(text):
+    """The names in a comma-separated list, without blanks."""
+    return {name.strip() for name in (text or "").split(",") if name.strip()}
+
+
 def split_rules(rules):
     """(the email addresses, the kinds of any other rule) in a list of Access rules."""
     emails, other = set(), set()
@@ -191,11 +200,14 @@ def check_app(apps, zone):
     return app, found
 
 
-def check_policies(policies, group_id):
-    """What differs in the application's policies. There should be one, allowing only the group."""
+def check_policies(policies, group_id, allowed=frozenset()):
+    """What differs in the application's policies. There should be one, allowing only the group,
+    plus any others whose names are listed in `allowed`."""
     found = []
     mine = [p for p in policies if p.get("name") == POLICY_NAME]
-    others = sorted(str(p.get("name")) for p in policies if p.get("name") != POLICY_NAME)
+    others = sorted(
+        str(p.get("name")) for p in policies if p.get("name") != POLICY_NAME and p.get("name") not in allowed
+    )
     if len(mine) != 1:
         found.append(f"the application should have one policy named '{POLICY_NAME}', it has {len(mine)}")
     else:
@@ -219,6 +231,8 @@ def run(env, get):
     account = env["TF_VAR_cloudflare_account_id"]
     zone = env["TF_VAR_cloudflare_zone"]
     expected = set(parse_emails(env["TF_VAR_allowed_emails"]))
+    allowed = parse_names(env.get(EXTRA_POLICIES))
+    listed = []
 
     group, found = check_group(list_all(get, f"/accounts/{account}/access/groups"), expected)
     apps, base = find_app(get, account, zone)
@@ -226,13 +240,15 @@ def run(env, get):
     found += more
     if app is not None:
         policies = list_all(get, f"{base}/access/apps/{app.get('id')}/policies")
-        found += check_policies(policies, group.get("id") if group else None)
+        found += check_policies(policies, group.get("id") if group else None, allowed)
+        listed = sorted(str(p.get("name")) for p in policies if p.get("name") in allowed)
 
     if found:
         return 1, [f"DIFFERS: {len(found)} thing(s) don't match the Terraform"] + ["- " + f for f in found]
+    note = f", plus the {len(listed)} you listed ({', '.join(listed)})" if listed else ""
     return 0, [
         f"OK: the group allows exactly the {len(expected)} emails in allowed_emails, "
-        "and the application's one policy allows only that group"
+        "and the application's one policy allows only that group" + note
     ]
 
 
