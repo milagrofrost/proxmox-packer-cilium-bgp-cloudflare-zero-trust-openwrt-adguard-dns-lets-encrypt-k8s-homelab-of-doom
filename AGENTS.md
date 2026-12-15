@@ -68,7 +68,7 @@ It is **public**.
 - `1-packer` targets a newer Kubernetes than the VM template that has actually been built.
 - external-dns runs an old image that no longer gets updates.
 
-The dated notes in `8-claude-to-the-rescue/` explain how several of these were found. Versions and
+The dated notes in `claude-to-the-rescue/` explain how several of these were found. Versions and
 status in them may have moved on, so check the cluster.
 
 ## Review guidelines

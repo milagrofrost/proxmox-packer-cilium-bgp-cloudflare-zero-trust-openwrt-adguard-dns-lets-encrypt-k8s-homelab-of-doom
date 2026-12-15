@@ -55,6 +55,8 @@ The bare minimum requirements to run the core services ⚙️ and not any other 
 
 ## 📜 Setup Instructions
 
+Folders with a number are the guide: do them in order. Folders without one are about keeping it running.
+
 - [📦 Dependencies](./0-dependencies/)  
   A small list of manual, very general steps to get the environment ready for automation. 🔧
   
@@ -79,10 +81,10 @@ The bare minimum requirements to run the core services ⚙️ and not any other 
 - [🌐 All The Apps](7-all-the-apps/README.md)  
   All the apps that I have setup in my k8s cluster. 📦
 
-- [🚑 Claude to the Rescue](8-claude-to-the-rescue/README.md)  
+- [🚑 Claude to the Rescue](claude-to-the-rescue/README.md)  
   How Claude Code got this homelab healthy again after a year or more of hobbling along. 🤖
 
-- [🤖 Semaphore (optional)](9-semaphore/README.md)  
+- [🤖 Semaphore (optional)](semaphore/README.md)  
   A small web UI that runs the same Terraform and Ansible for you: nightly drift checks, click-to-apply,
   and script deploys. Set it up at the start or add it later. 🔍
 
@@ -93,7 +95,7 @@ Steps 2 and 4 use Terraform, and later you will put scripts on your hosts. Do it
 
 - **By hand** is the default. Run Terraform from your PC and copy or `ansible-playbook` the scripts. Every
   README shows the commands, and there is nothing extra to install.
-- **With [Semaphore](9-semaphore/README.md)** (optional) is a small web UI that runs the same Terraform and
+- **With [Semaphore](semaphore/README.md)** (optional) is a small web UI that runs the same Terraform and
   Ansible for you, on a schedule, and messages you when a server drifts from the repo. Set it up before
   step 2 or any time after. Nothing else depends on it.
 
