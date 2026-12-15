@@ -9,7 +9,8 @@ resource "proxmox_vm_qemu" "k8s_master" {
     agent                     = 1
     sockets                   = 1
     cores                     = 4
-    memory                    = 4096
+    memory                    = 12288
+    onboot                    = true
     ci_wait                   = 0
     ipconfig0                 = "ip=${var.k8s_master_ip}${var.subnet_mask},gw=${var.subnet_gw}"
 
@@ -18,6 +19,11 @@ resource "proxmox_vm_qemu" "k8s_master" {
         model     = "e1000"
         firewall  = false
         link_down = false
+    }
+
+    # The provider reports these as changes on every plan. They come from the Packer template.
+    lifecycle {
+        ignore_changes = [desc, qemu_os]
     }
 }
 
@@ -31,8 +37,9 @@ resource "proxmox_vm_qemu" "k8s_workers" {
     cpu                       = "host"
     agent                     = 1
     sockets                   = 1
-    cores                     = 4
-    memory                    = 6144
+    cores                     = 8
+    memory                    = 20480
+    onboot                    = true
     os_type                   = "cloud-init"
     ipconfig0                 = "ip=${element(var.k8s_worker_ips, count.index)}${var.subnet_mask},gw=${var.subnet_gw}"
 
@@ -43,5 +50,9 @@ resource "proxmox_vm_qemu" "k8s_workers" {
         link_down = false
     }
 
+    # The provider reports these as changes on every plan. They come from the Packer template.
+    lifecycle {
+        ignore_changes = [desc, qemu_os]
+    }
 }
 
