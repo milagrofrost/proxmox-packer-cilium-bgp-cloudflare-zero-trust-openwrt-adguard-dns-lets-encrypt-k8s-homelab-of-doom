@@ -57,7 +57,7 @@ The bare minimum requirements to run the core services ⚙️ and not any other 
 
 Folders with a number are the guide: do them in order. Folders without one are about keeping it running.
 
-- [📦 Dependencies](./0-dependencies/)  
+- [📦 Dependencies](0-dependencies/README.md)  
   A small list of manual, very general steps to get the environment ready for automation. 🔧
   
 - [📦 Packer](1-packer/README.md)  
@@ -75,7 +75,7 @@ Folders with a number are the guide: do them in order. Folders without one are a
 - [🎯 My First App](5-my-first-app/README.md)  
   Deploying and troubleshooting 🛠️ a simple app on the cluster. 🚀
 
-- [🤹‍♂️ Extracurriculars](./6-extracurriculars)  
+- [🤹‍♂️ Extracurriculars](6-extracurriculars/README.md)  
   For funsies, 😄 some extra stuff to do with the cluster. 🎉
 
 - [🌐 All The Apps](7-all-the-apps/README.md)  
