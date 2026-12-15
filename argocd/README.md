@@ -24,6 +24,9 @@ Single sign-on (`dex`) and notifications are switched off to save memory.
     kubectl apply --server-side -k argocd/install
     kubectl apply -f argocd/apps/
 
+The second command is needed only once. After that the `argocd-apps` Application applies merged
+changes to `apps/` by itself.
+
 Argo CD does not update itself. To upgrade, change the version and the image digests in
 `install/kustomization.yaml`.
 
