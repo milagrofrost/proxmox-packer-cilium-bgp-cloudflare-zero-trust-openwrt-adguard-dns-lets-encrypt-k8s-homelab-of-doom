@@ -1,0 +1,154 @@
+# Netatalk: a file server old Macs can talk to, over TCP/IP (AFP) and AppleTalk (EtherTalk).
+#
+# It has two addresses:
+#   - a LoadBalancer address in 10.10.100.x (TCP only)
+#   - the node's own address, 10.10.101.252 (k8s-w1), for Macs on the home network. AppleTalk only
+#     works there, which is why the pod uses the host network and stays on that node.
+#
+# The login is not in this repo. Create it once, after the namespace exists; the pod waits for it.
+# Classic Mac OS can't use more than 8 characters.
+#   kubectl -n netatalk create secret generic netatalk-login --from-literal=password=...
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: netatalk
+  name: netatalk
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    external-dns.alpha.kubernetes.io/hostname: netatalk.frostbit.in
+  labels:
+    app: netatalk
+    service-type: internal
+  name: service
+  namespace: netatalk
+spec:
+  ports:
+  - name: afp
+    port: 548
+    targetPort: 548
+  selector:
+    app: netatalk
+  type: LoadBalancer
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  labels:
+    app: netatalk
+  name: nfs-netatalk
+spec:
+  accessModes:
+  - ReadWriteMany
+  capacity:
+    storage: 2000Gi
+  nfs:
+    path: /nfsshare/apps/netatalk
+    server: 10.10.101.210
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app: netatalk
+  name: persist
+  namespace: netatalk
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 2000Gi
+  storageClassName: ""
+  volumeName: nfs-netatalk
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: netatalk
+  name: deploy
+  namespace: netatalk
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: netatalk
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: netatalk
+    spec:
+      hostNetwork: true
+      nodeSelector:
+        kubernetes.io/hostname: k8s-w1
+      containers:
+      - name: netatalk
+        image: docker.io/netatalk/netatalk:4.6.2@sha256:b1471861ad07220078d30ed2671c6bd598a97ae8505d299e05d52f258d80674e
+        env:
+        - name: AFP_USER
+          value: retro
+        - name: AFP_PASS
+          valueFrom:
+            secretKeyRef:
+              name: netatalk-login
+              key: password
+        - name: AFP_GROUP
+          value: retro
+        - name: AFP_UID
+          value: "1000"
+        - name: AFP_GID
+          value: "1000"
+        # RandNum is for classic Mac OS, DHX2 for OS X. No guest and no cleartext.
+        - name: AFP_UAMS
+          value: uams_dhx2.so uams_randnum.so
+        - name: SERVER_NAME
+          value: Homelab
+        - name: SHARE_NAME
+          value: Files
+        - name: SHARE_NAME2
+          value: Dropbox
+        - name: DISABLE_TIMEMACHINE
+          value: "1"
+        # Keep resource forks in AppleDouble files; NFS can't be relied on for extended attributes.
+        - name: AFP_ADOUBLE
+          value: "1"
+        - name: AFP_SPOTLIGHT
+          value: "no"
+        - name: ATALKD_INTERFACE
+          value: eth0
+        - name: TZ
+          value: America/New_York
+        ports:
+        - containerPort: 548
+          name: afp
+        securityContext:
+          capabilities:
+            add: ["NET_ADMIN"]
+        readinessProbe:
+          tcpSocket:
+            port: 548
+          initialDelaySeconds: 10
+        volumeMounts:
+        - name: persist
+          mountPath: /mnt/afpshare
+          subPath: files
+        - name: persist
+          mountPath: /mnt/afpbackup
+          subPath: dropbox
+        # The file-ID database stays on the node's own disk: databases on NFS get corrupted.
+        - name: cnid
+          mountPath: /usr/local/var/netatalk/CNID
+      volumes:
+      - name: persist
+        persistentVolumeClaim:
+          claimName: persist
+      - name: cnid
+        hostPath:
+          path: /var/lib/netatalk-cnid
+          type: DirectoryOrCreate
