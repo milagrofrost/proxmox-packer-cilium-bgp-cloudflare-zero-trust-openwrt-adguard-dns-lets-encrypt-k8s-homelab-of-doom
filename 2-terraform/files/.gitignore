@@ -2,3 +2,4 @@
 *.tfstate
 *.tfstate.backup
 *.lock.info
+terraform.tfvars
