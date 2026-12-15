@@ -4,11 +4,17 @@
 # inventory holding the host, and an SSH key for root. Run it with "Dry run" ticked first:
 # --check --diff shows exactly what would change and changes nothing. If the host already matches
 # the repo, the dry run reports changed=0.
+#
+# To be told when the host drifts from the repo, schedule a dry run with
+#   --check --diff -e fail_on_drift=true
+# A difference then fails the run, so it can alert, instead of only showing in the log.
+# A normal deploy ignores the option.
 - name: Deploy the daily homelab report
   hosts: all
   become: true
   vars:
     install_dir: /usr/local/lib/homelab-report
+    fail_on_drift: false
   tasks:
     - name: Install folder exists
       ansible.builtin.file:
@@ -17,6 +23,7 @@
         owner: root
         group: root
         mode: "0755"
+      register: drift_dir
 
     - name: Install the report and its helper
       ansible.builtin.copy:
@@ -28,6 +35,7 @@
       loop:
         - { file: report.py, mode: "0755" }
         - { file: k8s_collect.py, mode: "0644" }
+      register: drift_scripts
 
     # The cron file carries its own timezone line (CRON_TZ), so it is copied as it is.
     - name: Install the cron entry
@@ -37,3 +45,13 @@
         owner: root
         group: root
         mode: "0644"
+      register: drift_cron
+
+    - name: Fail if the host differs from the repo (drift check only)
+      ansible.builtin.assert:
+        that: (drift_results | selectattr('changed') | list | length) == 0
+        fail_msg: "The host differs from the repo. The diff above shows what."
+        success_msg: "The host matches the repo."
+      vars:
+        drift_results: "{{ [drift_dir, drift_scripts, drift_cron] }}"
+      when: fail_on_drift | bool and ansible_check_mode

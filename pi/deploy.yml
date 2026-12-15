@@ -10,11 +10,17 @@
 # /usr/local/sbin/rsync_tmbackup.sh first (see pi/README.md). The playbook stops if it is missing.
 #
 # No Semaphore on this Pi? Add  -e deploy_semaphore_backup=false  to skip its backup script and cron job.
+#
+# To be told when the host drifts from the repo, schedule a dry run with
+#   --check --diff -e fail_on_drift=true
+# A difference then fails the run, so it can alert, instead of only showing in the log.
+# A normal deploy ignores the option.
 - name: Deploy the Pi's backup and watch scripts
   hosts: all
   become: true
   vars:
     deploy_semaphore_backup: true
+    fail_on_drift: false
   tasks:
     - name: Look for rsync-time-backup
       ansible.builtin.stat:
@@ -39,6 +45,7 @@
         - pi_health.py
         - pi_verify.py
         - pi_watch.sh
+      register: drift_scripts
 
     - name: Config folder exists
       ansible.builtin.file:
@@ -47,6 +54,7 @@
         owner: root
         group: root
         mode: "0755"
+      register: drift_dir
 
     - name: Install the photo exclude list
       ansible.builtin.copy:
@@ -55,6 +63,7 @@
         owner: root
         group: root
         mode: "0644"
+      register: drift_exclude
 
     # cron ignores file names with a dot, so each .cron file here is installed without the extension.
     - name: Install the cron entries
@@ -68,6 +77,7 @@
         - apps-backup
         - homelab-health
         - photos-backup
+      register: drift_cron
 
     # Semaphore's own backup. Its script and cron file live next to the rest of the Semaphore setup.
     - name: Install Semaphore's backup script
@@ -78,6 +88,7 @@
         group: root
         mode: "0755"
       when: deploy_semaphore_backup | bool
+      register: drift_sem_script
 
     - name: Install Semaphore's backup cron entry
       ansible.builtin.copy:
@@ -87,3 +98,13 @@
         group: root
         mode: "0644"
       when: deploy_semaphore_backup | bool
+      register: drift_sem_cron
+
+    - name: Fail if the host differs from the repo (drift check only)
+      ansible.builtin.assert:
+        that: (drift_results | selectattr('changed') | list | length) == 0
+        fail_msg: "The host differs from the repo. The diff above shows what."
+        success_msg: "The host matches the repo."
+      vars:
+        drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron] }}"
+      when: fail_on_drift | bool and ansible_check_mode
