@@ -59,6 +59,7 @@ st = os.path.join(d, "_backup-status")
 os.makedirs(st)
 open(os.path.join(st, "nightly"), "w").write(f"{int(now - 40 * 3600)} old OK latest=x\n")
 open(os.path.join(st, "db-dumps"), "w").write(f"{int(now)} now FAIL homeassistant\n")
+open(os.path.join(st, "semaphore"), "w").write(f"{int(now)} now FAIL /usbdrive is not mounted\n")
 os.makedirs(os.path.join(d, "icloudpd-matt"))
 open(os.path.join(d, "icloudpd-matt", "DAYS_REMAINING"), "w").write("2\n")
 json.dump({"time": now - 40 * 3600, "boot": "b", "mounts": {"/usbdrive": False, "/nfsshare": True}, "used": {"/nfsshare": 97},
@@ -67,7 +68,7 @@ json.dump({"time": now - 40 * 3600, "boot": "b", "mounts": {"/usbdrive": False, 
 R.tempfile.mkdtemp = lambda prefix="": d
 R.run = lambda *a, **k: (0, "", "")
 R.check_nfs({"pi_errors": 1, "pi_boot": "b"})
-expect("backup, iCloud and Pi failures", "app snapshot is 40h old", "database copies reported failure", "photo snapshot has no status", "matt's Apple login has 2 days", "no login status for amanda",
+expect("backup, iCloud and Pi failures", "app snapshot is 40h old", "database copies reported failure", "photo snapshot has no status", "Semaphore backup reported failure", "matt's Apple login has 2 days", "no login status for amanda",
        "Pi health file is 40h old", "/usbdrive is not mounted", "Pi /nfsshare is 97% full", "Pi sda SMART FAILED", "Pi sda has 8 bad", "Pi sda failed its last self-test", "running hot", "throttling", "4 new disk errors", "99 pending updates")
 
 R.run = lambda *a, **k: (32, "", "mount failed")

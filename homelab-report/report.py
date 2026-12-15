@@ -516,7 +516,7 @@ def check_nfs(prev):
         os.rmdir(m)
         return None
     st = os.path.join(m, "_backup-status")
-    for f, label in (("nightly", "app snapshot"), ("db-dumps", "database copies"), ("photos", "photo snapshot")):
+    for f, label in (("nightly", "app snapshot"), ("db-dumps", "database copies"), ("photos", "photo snapshot"), ("semaphore", "Semaphore backup")):
         try:
             line = open(os.path.join(st, f)).read().strip()
             age = (now - int(line.split()[0])) / 3600
