@@ -12,6 +12,8 @@ Comes with a handful of issues that I had to troubleshoot.  This could be a good
 
 # 🏠 Homelab K8S Cluster with Cilium and Cloudflare 🛡️
 
+Already running it? See [how updates work](UPDATES.md).
+
 Create your own Kubernetes cluster 🚀 with Cilium and Cloudflare. ☁️
 
 The intention of this project is to not only share my code of my existing homelab 💾 but also to provide a guide on how to set up your own Kubernetes cluster with Cilium and Cloudflare. 🌐 This project is a culmination of my learnings 📚 from various sources and my own experiences. 🎓 I hope that this project will help others in their journey to learn Kubernetes and networking. 🌱
