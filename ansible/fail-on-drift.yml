@@ -1,0 +1,16 @@
+# Makes a dry run fail when the host differs from the repo. A host playbook includes this after its
+# copy tasks and passes `drift_results`, the registered results of those tasks:
+#
+#   - ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
+#     vars:
+#       drift_results: "{{ [drift_script, drift_cron] }}"
+#
+# Only a dry run with fail_on_drift=true is affected (--check --diff -e fail_on_drift=true).
+# A normal deploy, or a dry run without the option, skips it. Without this, a dry run that finds
+# differences still ends green, so nothing could alert on it.
+- name: Fail if the host differs from the repo (drift check only)
+  ansible.builtin.assert:
+    that: (drift_results | selectattr('changed') | list | length) == 0
+    fail_msg: "The host differs from the repo. The diff above shows what."
+    success_msg: "The host matches the repo."
+  when: fail_on_drift | bool and ansible_check_mode

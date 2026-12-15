@@ -127,13 +127,9 @@
       register: drift_sem_cron
 
     - name: Fail if the host differs from the repo (drift check only)
-      ansible.builtin.assert:
-        that: (drift_results | selectattr('changed') | list | length) == 0
-        fail_msg: "The host differs from the repo. The diff above shows what."
-        success_msg: "The host matches the repo."
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
       vars:
         drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron] }}"
-      when: fail_on_drift | bool and ansible_check_mode
 
     - name: Look for files on the Pi that this repo doesn't install
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"

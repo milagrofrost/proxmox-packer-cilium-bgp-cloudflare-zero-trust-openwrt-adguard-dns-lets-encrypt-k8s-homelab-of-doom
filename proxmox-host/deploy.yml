@@ -1,5 +1,5 @@
-# Deploys the Proxmox host's own backup check and cron jobs, using the files in this folder as they are.
-# (The daily report has its own playbook in ../homelab-report.)
+# Deploys everything this repo puts on the Proxmox host: the backup check, the config backup cron
+# job, and the daily homelab report (its files stay in ../homelab-report, next to its tests).
 #
 # In Semaphore: Task Templates -> New -> Ansible Playbook, playbook proxmox-host/deploy.yml, an
 # inventory holding the host, and an SSH key for root. Run it with "Dry run" ticked first:
@@ -12,25 +12,24 @@
 # A normal deploy ignores the option.
 #
 # The same dry run also looks for scripts, cron jobs and service units on the host that nothing here
-# installs (see ../ansible/README.md). known_files below is the list of what belongs there, including
-# what ../homelab-report/deploy.yml installs, since it is the same host.
-- name: Deploy the Proxmox host's backup check and cron jobs
+# installs (see ../ansible/README.md). known_files below is the list of what belongs there.
+- name: Deploy the Proxmox host's scripts and cron jobs
   hosts: all
   become: true
   vars:
+    report_dir: /usr/local/lib/homelab-report
     fail_on_drift: false
     # Every file that belongs in the places the stray-file check looks. Add a file here when you
-    # add it to a playbook, or with a reason if it is on the host on purpose but not installed.
+    # add it to this playbook, or with a reason if it is on the host on purpose but not installed.
     known_files:
       # Installed by this playbook
       - /usr/local/sbin/apps-backup-check.sh
       - /etc/cron.d/apps-backup-check
       - /etc/cron.d/pve-host-config-backup
-      # Installed by ../homelab-report/deploy.yml
       - /usr/local/lib/homelab-report/report.py
       - /usr/local/lib/homelab-report/k8s_collect.py
       - /etc/cron.d/homelab-report
-      # Not installed by either playbook, and why
+      # Not installed by this playbook, and why
       - /usr/local/sbin/setup-gmail-relay.sh                    # one-time mail relay setup, kept out of the repo
       - /usr/local/lib/homelab-report/test_report.py            # the report's tests: in homelab-report/, not deployed
       - /usr/local/lib/homelab-report/test_stage2.py
@@ -57,14 +56,41 @@
         - pve-host-config-backup
       register: drift_cron
 
+    - name: Report install folder exists
+      ansible.builtin.file:
+        path: "{{ report_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      register: drift_report_dir
+
+    - name: Install the daily report and its helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../homelab-report/{{ item.file }}"
+        dest: "{{ report_dir }}/{{ item.file }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { file: report.py, mode: "0755" }
+        - { file: k8s_collect.py, mode: "0644" }
+      register: drift_report
+
+    # The report's cron file carries its own timezone line (CRON_TZ), so it is copied as it is.
+    - name: Install the report's cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../homelab-report/homelab-report.cron"
+        dest: /etc/cron.d/homelab-report
+        owner: root
+        group: root
+        mode: "0644"
+      register: drift_report_cron
+
     - name: Fail if the host differs from the repo (drift check only)
-      ansible.builtin.assert:
-        that: (drift_results | selectattr('changed') | list | length) == 0
-        fail_msg: "The host differs from the repo. The diff above shows what."
-        success_msg: "The host matches the repo."
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
       vars:
-        drift_results: "{{ [drift_script, drift_cron] }}"
-      when: fail_on_drift | bool and ansible_check_mode
+        drift_results: "{{ [drift_script, drift_cron, drift_report_dir, drift_report, drift_report_cron] }}"
 
     - name: Look for files on the host that this repo doesn't install
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"

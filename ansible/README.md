@@ -1,7 +1,12 @@
 # Shared Ansible pieces
 
-Used by the host playbooks: [`pi/`](../pi), [`proxmox-host/`](../proxmox-host) and
-[`homelab-report/`](../homelab-report).
+Used by the two host playbooks: [`pi/`](../pi) and [`proxmox-host/`](../proxmox-host) (which also
+deploys the [daily report](../homelab-report)).
+
+- [`fail-on-drift.yml`](fail-on-drift.yml): makes a dry run with `-e fail_on_drift=true` fail when a
+  deployed file differs from the repo. Each playbook includes it after its copy tasks, so the rule is
+  written once.
+- [`unmanaged-files.yml`](unmanaged-files.yml): described below.
 
 ## Catching files the repo doesn't know about
 
@@ -35,4 +40,5 @@ When it fails, the message names the files. For each one, do one of these:
 - **Trying it somewhere harmless:** point it at a test folder with
   `-e '{"unmanaged_watch_dirs": ["/tmp/test"], "unmanaged_root_dir": "/tmp/test"}'`.
 - **Tests:** `ansible/test-unmanaged-files.sh` plants stray files in a temp folder and checks all of the
-  above. It runs on every pull request that touches `ansible/`.
+  above, and `ansible/test-fail-on-drift.sh` checks the drift rule. Both run on every pull request that
+  touches `ansible/`.
