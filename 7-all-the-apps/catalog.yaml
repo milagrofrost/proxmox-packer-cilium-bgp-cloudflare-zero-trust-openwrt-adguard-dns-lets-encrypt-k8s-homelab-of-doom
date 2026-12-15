@@ -2,8 +2,8 @@
 # app and what it's for. It asks the Kubernetes API each time, so adding or removing an app needs no
 # edit here. Read-only access, and it can't read Secrets.
 #
-# Home network only, at https://catalog.frostbit.in. It maps the whole network, so don't add a
-# TunnelBinding.
+# At https://catalog.frostbit.in, at home and through the Cloudflare tunnel. It has no login of its
+# own and maps the whole network, so it must stay behind the Cloudflare Access sign-in.
 #
 # What an app is for comes from this annotation on its Namespace (or on a Service, if one namespace
 # holds several things):
@@ -662,3 +662,21 @@ spec:
     - name: service
       port: 8080
     matches: null
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: catalog
+  name: tunnel
+  namespace: catalog
+subjects:
+- name: gateway
+  spec:
+    fqdn: catalog.frostbit.in
+    target: http://cilium-gateway-gateway.catalog.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
