@@ -29,7 +29,8 @@ terraform apply
 - A lookup of your zone (`cloudflare_zones`), which creates nothing.
 
 A daily [access check](../access-check/README.md) tests every published hostname from the outside, and
-reports any that don't ask for a sign-in.
+reports any that don't ask for a sign-in. A [config check](../access-config-check/README.md) compares who
+may sign in with this code, reading the group and policy from Cloudflare.
 
 ## Good to know
 
