@@ -3,3 +3,4 @@
 homelab-report/*.cron text eol=lf
 pi/*.cron text eol=lf
 pi/*.exclude text eol=lf
+proxmox-host/*.cron text eol=lf
