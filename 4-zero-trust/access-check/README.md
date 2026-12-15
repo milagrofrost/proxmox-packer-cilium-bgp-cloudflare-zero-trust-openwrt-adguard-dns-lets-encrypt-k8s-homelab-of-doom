@@ -4,6 +4,9 @@ A GitHub Action runs [check.py](check.py) once a day. It requests every publishe
 signing in, and sends a Telegram message naming any that Cloudflare Access didn't stop, or that it
 couldn't check. No message means everything asked for a sign-in.
 
+The run's output ends with a smiley 🙂 when everything asked for a sign-in. No smiley means
+something didn't, or couldn't be checked.
+
 This repo is public, so the run's log never names a hostname, and a finding doesn't fail the run.
 A failed run means the check itself didn't work.
 

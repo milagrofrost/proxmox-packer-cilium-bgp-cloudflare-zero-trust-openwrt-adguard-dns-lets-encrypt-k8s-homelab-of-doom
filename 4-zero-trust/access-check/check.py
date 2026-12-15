@@ -3,7 +3,8 @@
 Cloudflare Access didn't stop. Run it from outside the home network.
 
 In GitHub Actions the log is public, so it never names a hostname: names go to
-Telegram only, and a finding doesn't fail the run. The run fails only if the check
+Telegram only, and a finding doesn't fail the run. The log ends with a smiley only
+when every checked hostname asked for a sign-in. The run fails only if the check
 itself is broken (not configured, or the alert couldn't be sent).
 """
 import os
@@ -108,7 +109,14 @@ def main():
         if not telegram("sendMessage", chat_id=chat, text="Access check\n" + "\n".join(lines)):
             sys.exit("Couldn't send the alert.")
     if public_log:
-        print(f"Checked {len(names)} hostnames. Anything wrong was sent to Telegram.")
+        summary = f"Checked {len(names)} hostnames. Anything wrong was sent to Telegram."
+        if not lines:
+            summary += " \U0001F642"
+        print(summary)
+        # Also shown on the run's page, without opening the log.
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as page:
+                page.write(summary + "\n")
     else:
         print("\n".join(lines) or f"All {len(names)} hostnames ask for a sign-in.")
 
