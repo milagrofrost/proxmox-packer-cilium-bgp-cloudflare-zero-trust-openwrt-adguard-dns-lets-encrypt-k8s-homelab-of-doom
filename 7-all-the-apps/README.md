@@ -9,3 +9,4 @@
 - [catalog.yaml](catalog.yaml) is a page listing every running service with its address, ports, protocol and purpose. It reads the cluster each time, so it needs no upkeep.
 - [screenhub](screenhub/README.md) sends video, pictures, text, AI pictures and speech to the Roku TVs from Home Assistant. Its code and manifests are in [their own repo](https://github.com/milagrofrost/screen-hub).
 - [minecraft-hub.yaml](minecraft-hub.yaml) is a single Minecraft server where each saved map is its own world. Copy a save into `apps/minecraft-hub/maps` on the NFS share and pick it in game with `/trigger maps`. The comments at the top of the file cover setup.
+- [netbootxyz.yaml](netbootxyz.yaml) is a network boot menu (netboot.xyz) for installers and rescue tools. It only works once the router's DHCP points at the node's address; the comments at the top of the file say how. Its web page is home network only.

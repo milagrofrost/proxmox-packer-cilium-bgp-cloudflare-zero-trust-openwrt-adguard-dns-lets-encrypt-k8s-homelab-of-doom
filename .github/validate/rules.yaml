@@ -33,6 +33,7 @@ exceptions:
   - 7-all-the-apps/netatalk.yaml Deployment/netatalk/deploy NET_ADMIN
   - 7-all-the-apps/netatalk.yaml Deployment/netatalk/deploy hostNetwork
   - 7-all-the-apps/netatalk.yaml Deployment/netatalk/deploy hostPath
+  - 7-all-the-apps/netbootxyz.yaml Deployment/netbootxyz/deploy hostNetwork
   # Not pinned to a version and digest, so Renovate can't offer updates.
   image:
   - 7-all-the-apps/draw.yaml docker.io/excalidraw/excalidraw@sha256:f7ee194addd607bf831d2af0f0a34463dd4225e426cf35199ef0b12a803398e9
