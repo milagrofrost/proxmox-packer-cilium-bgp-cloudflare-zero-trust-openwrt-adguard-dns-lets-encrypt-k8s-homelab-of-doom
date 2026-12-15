@@ -108,6 +108,11 @@ spec:
         env:
           - name: OLLAMA_BASE_URL
             value: "http://service.ollama.svc.cluster.local:11434"
+          # Both Ollama backends: the one in the cluster (CPU) and the one installed on the gaming
+          # desktop (GPU), which is not always on. Its models only show while it is. Don't have the
+          # same model on both, or Open WebUI picks a backend at random.
+          - name: OLLAMA_BASE_URLS
+            value: "http://service.ollama.svc.cluster.local:11434;http://10.10.101.66:11434"
       volumes:
       - name: persist
         persistentVolumeClaim:
