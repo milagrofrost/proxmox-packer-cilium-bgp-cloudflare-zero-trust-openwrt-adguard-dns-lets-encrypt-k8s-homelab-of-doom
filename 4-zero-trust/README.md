@@ -28,4 +28,5 @@ Access: Apps and Policies:Edit
 - update the terraform.tfvars file with your API token and other variables
 - Plan and apply!!
 
-This repo also runs a daily [access check](access-check/README.md) that flags any published hostname that stops asking for a sign-in.
+This repo also runs a daily [access check](access-check/README.md) that flags any published hostname that stops asking for a sign-in. A [config check](access-config-check/README.md)
+does the same for who may sign in, by reading the group and policy from Cloudflare.
