@@ -1,0 +1,89 @@
+# Deploys the Raspberry Pi's backup and watch scripts, cron jobs and the photo exclude list, using the
+# files in this repo as they are. Run it as a dry run first: if the Pi already matches the repo it
+# reports changed=0.
+#
+# From a checkout:   ansible-playbook -i PI_ADDRESS, -u YOUR_USER pi/deploy.yml --check --diff
+# From Semaphore:    Task Templates -> New -> Ansible Playbook, playbook pi/deploy.yml, an inventory
+#                    holding the Pi, and an SSH key. Tick "Dry run" and "Diff" on the first run.
+#
+# The snapshots use rsync-time-backup, which is third party and is not copied here: install it as
+# /usr/local/sbin/rsync_tmbackup.sh first (see pi/README.md). The playbook stops if it is missing.
+#
+# No Semaphore on this Pi? Add  -e deploy_semaphore_backup=false  to skip its backup script and cron job.
+- name: Deploy the Pi's backup and watch scripts
+  hosts: all
+  become: true
+  vars:
+    deploy_semaphore_backup: true
+  tasks:
+    - name: Look for rsync-time-backup
+      ansible.builtin.stat:
+        path: /usr/local/sbin/rsync_tmbackup.sh
+      register: rsync_tmbackup
+
+    - name: Stop if rsync-time-backup is missing
+      ansible.builtin.assert:
+        that: rsync_tmbackup.stat.exists
+        fail_msg: "Install rsync_tmbackup.sh in /usr/local/sbin first (see pi/README.md)."
+
+    - name: Install the backup and watch scripts
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: "/usr/local/sbin/{{ item }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - apps-backup.sh
+        - photos-backup.sh
+        - pi_health.py
+        - pi_verify.py
+        - pi_watch.sh
+
+    - name: Config folder exists
+      ansible.builtin.file:
+        path: /usr/local/etc
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the photo exclude list
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/photos-backup.exclude"
+        dest: /usr/local/etc/photos-backup.exclude
+        owner: root
+        group: root
+        mode: "0644"
+
+    # cron ignores file names with a dot, so each .cron file here is installed without the extension.
+    - name: Install the cron entries
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}.cron"
+        dest: "/etc/cron.d/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - apps-backup
+        - homelab-health
+        - photos-backup
+
+    # Semaphore's own backup. Its script and cron file live next to the rest of the Semaphore setup.
+    - name: Install Semaphore's backup script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../9-semaphore/backup.sh"
+        dest: /usr/local/sbin/semaphore-backup.sh
+        owner: root
+        group: root
+        mode: "0755"
+      when: deploy_semaphore_backup | bool
+
+    - name: Install Semaphore's backup cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../9-semaphore/backup.cron"
+        dest: /etc/cron.d/semaphore-backup
+        owner: root
+        group: root
+        mode: "0644"
+      when: deploy_semaphore_backup | bool

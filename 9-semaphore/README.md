@@ -64,8 +64,8 @@ sudo DEST=/path/to/backups ./backup.sh --dry-run    # shows what it would save, 
 sudo DEST=/path/to/backups ./backup.sh              # takes a backup
 ```
 
-Run it nightly from cron, for example `/etc/cron.d/semaphore-backup`:
-`0 9 * * * root DEST=/path/to/backups /usr/local/sbin/semaphore-backup.sh`.
+Run it nightly from cron: [`backup.cron`](backup.cron) is a ready-made entry (edit the paths for your
+machine), installed as `/etc/cron.d/semaphore-backup`. The [Pi playbook](../pi/deploy.yml) installs both.
 
 - **Keep `DEST` private and off the machine's own disk.** The backup holds the key that decrypts every
   secret stored in Semaphore, so don't put it on an NFS export other machines can read.

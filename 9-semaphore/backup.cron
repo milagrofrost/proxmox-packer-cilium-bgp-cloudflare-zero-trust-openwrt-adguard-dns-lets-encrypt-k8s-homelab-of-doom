@@ -1,0 +1,3 @@
+# Nightly backup of Semaphore (database, config, Terraform state) to the second drive.
+# Writes the same one-line status file as the other backup jobs.
+0 9 * * * root DEST=/usbdrive/semaphore-backup REQUIRE_MOUNT=/usbdrive STATUS_FILE=/nfsshare/apps/_backup-status/semaphore /usr/local/sbin/semaphore-backup.sh >> /var/log/semaphore-backup.log 2>&1
