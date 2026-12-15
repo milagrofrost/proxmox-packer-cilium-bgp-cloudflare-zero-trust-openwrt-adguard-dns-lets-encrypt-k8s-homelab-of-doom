@@ -143,7 +143,7 @@ spec:
           subPath: dropbox
         # The file-ID database stays on the node's own disk: databases on NFS get corrupted.
         - name: cnid
-          mountPath: /usr/local/var/netatalk/CNID
+          mountPath: /var/local/netatalk
       volumes:
       - name: persist
         persistentVolumeClaim:
