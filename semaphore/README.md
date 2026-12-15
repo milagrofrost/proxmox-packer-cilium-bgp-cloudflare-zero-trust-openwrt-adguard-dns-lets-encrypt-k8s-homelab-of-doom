@@ -85,6 +85,25 @@ machine), installed as `/etc/cron.d/semaphore-backup`. The [Pi playbook](../pi/d
   `etc-semaphore/` to `/etc/semaphore/` and `tfstate/` to `/var/lib/semaphore/tfstate/` (keep the
   owners and modes), then start it again.
 
+### A record of its settings
+
+Templates, schedules and variable groups live in Semaphore's database, so a change made in the UI
+leaves no trace in git. [`settings.json`](settings.json) is a readable copy of them with the secrets
+left out: key names but no keys, variable names but no values (apart from plain settings such as
+`TF_CLI_ARGS_*`), and `<ip>` and `<user>` in place of addresses and logins. It's a record, not a backup
+(that's `backup.sh`, above).
+
+Refresh it after you change something in the UI, then commit the result (`--project-id` is your
+project's number):
+
+```bash
+sudo -u semaphore semaphore projects export --project-id 1 --config /etc/semaphore/config.json \
+  | python3 export-settings.py > settings.json
+```
+
+[`export-settings.py`](export-settings.py) copies only a list of known fields and refuses to write
+anything that still looks like an address, email or token. Read the diff before you commit it anyway.
+
 ### Remove it
 ```bash
 sudo systemctl disable --now semaphore && sudo apt-get remove semaphore
