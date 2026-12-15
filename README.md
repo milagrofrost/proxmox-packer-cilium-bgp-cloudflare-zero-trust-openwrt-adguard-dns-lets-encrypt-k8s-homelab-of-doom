@@ -1,18 +1,19 @@
+> 📹 **Following my YouTube video, or want the simpler setup?** Use the
+> [`first-iteration`](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/tree/first-iteration)
+> branch. It's this repo as it was when I recorded the
+> [walkthrough](https://www.youtube.com/watch?v=gD1FABxaHek): a simpler setup that stays true to the
+> video, and is now dated (older versions, a few issues I fixed later). The video is also a good place
+> to look if you hit the same snags I did. **This `main` branch is where the homelab is today.**
+
 I hope you like my repo name. 😎 Shoutout to Github Co-Pilot for the assist on these docs. 🤖 And I blame Github Co-Pilot for any errors in the docs. 😅 I could never. 🙌
 
 If you see any issues with the documentation, please create an issue 🐛 or a pull request 🛠️. I'm always looking to improve my documentation 📚 and code 💻. I'm also open to suggestions 💡 on how to improve the documentation and code. I'm always looking to learn new things and new ways to do things. 📖✨
 
 ⚠️ **Disclaimer**: This is not a production-ready setup. ⚙️ This is a homelab setup. 🏠 I'm not responsible for any issues or trauma 💥 that arise from using this setup in a production environment. Use at your own risk. 🚨
 
-# Video Walkthrough 📹
-
-[Overly detailed run though of this deployment](https://www.youtube.com/watch?v=gD1FABxaHek)
-
-Comes with a handful of issues that I had to troubleshoot.  This could be a good resource for you if you run into the same issues.  I also go over some of the basics of Kubernetes and Cilium setup.
-
 # 🏠 Homelab K8S Cluster with Cilium and Cloudflare 🛡️
 
-Already running it? See [how updates work](UPDATES.md).
+Already running it? See [how things get deployed](DEPLOYING.md) and [how updates work](UPDATES.md).
 
 Create your own Kubernetes cluster 🚀 with Cilium and Cloudflare. ☁️
 
@@ -82,8 +83,28 @@ The bare minimum requirements to run the core services ⚙️ and not any other 
   How Claude Code got this homelab healthy again after a year or more of hobbling along. 🤖
 
 - [🤖 Semaphore (optional)](9-semaphore/README.md)  
-  A small web UI to run Terraform on a schedule (drift detection), apply changes, and deploy scripts to your hosts. 🔍
+  A small web UI that runs the same Terraform and Ansible for you: nightly drift checks, click-to-apply,
+  and script deploys. Set it up at the start or add it later. 🔍
 
+
+## 🔀 By hand or with Semaphore
+
+Steps 2 and 4 use Terraform, and later you will put scripts on your hosts. Do it either way:
+
+- **By hand** is the default. Run Terraform from your PC and copy or `ansible-playbook` the scripts. Every
+  README shows the commands, and there is nothing extra to install.
+- **With [Semaphore](9-semaphore/README.md)** (optional) is a small web UI that runs the same Terraform and
+  Ansible for you, on a schedule, and messages you when a server drifts from the repo. Set it up before
+  step 2 or any time after. Nothing else depends on it.
+
+[How things get deployed](DEPLOYING.md) has the one-page version.
+
+## 🔧 Keeping it running
+
+- [How things get deployed](DEPLOYING.md): what lives where, and how each piece gets onto its machine.
+- [How updates work](UPDATES.md): Renovate opens a pull request, you merge, Argo CD applies it.
+- [Daily report](homelab-report/README.md), [Proxmox host jobs](proxmox-host/README.md) and
+  [Pi backups](pi/README.md): the scripts that watch the lab and back it up.
 
 ## 👤 Who am I?
 

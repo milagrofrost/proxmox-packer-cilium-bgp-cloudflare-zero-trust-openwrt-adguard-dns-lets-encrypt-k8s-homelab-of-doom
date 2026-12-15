@@ -8,6 +8,7 @@
 4. The daily health report lists waiting updates and anything that differs from the repo.
 
 Argo CD's page is on the home network only. Its rules are in [argocd/README.md](argocd/README.md).
+Scripts on the Proxmox host and the Pi are deployed differently: see [DEPLOYING.md](DEPLOYING.md).
 
 ## Checks before merging
 

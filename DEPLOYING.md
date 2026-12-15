@@ -1,0 +1,53 @@
+# How things get deployed
+
+**One rule: what runs here comes from this repo.** Change the file, merge it, then deploy it. Don't
+edit a script on a server by hand. If you must fix something live, put the same change in the repo
+straight after; the nightly check below notices when you forget.
+
+## What deploys what
+
+| What | Runs on | Lives in | Deployed by | Checked |
+|---|---|---|---|---|
+| Apps | Kubernetes | [7-all-the-apps](7-all-the-apps) | Argo CD, when you merge ([how](UPDATES.md)) | Argo CD, daily report |
+| VM template | Proxmox | [1-packer](1-packer) | Packer, by hand | |
+| The 3 VMs | Proxmox | [2-terraform](2-terraform) | Terraform, by hand or Semaphore | Semaphore: nightly `plan` |
+| Cloudflare Access | Cloudflare | [4-zero-trust](4-zero-trust) | Terraform, by hand | daily [access check](4-zero-trust/access-check/README.md) |
+| Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook | Semaphore: nightly dry run |
+| Backup check, config backup | Proxmox host | [proxmox-host](proxmox-host) | Ansible playbook | same |
+| Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
+| Semaphore itself | Raspberry Pi | [9-semaphore](9-semaphore) | `install.sh`, once | its backup is checked daily |
+
+## By hand, or with Semaphore
+
+You don't need Semaphore. It runs the same Terraform and Ansible you would run yourself, then adds a
+schedule, a history, and a message when something differs. Start by hand and add it whenever you like.
+
+**By hand**, from a machine with Terraform and Ansible (Linux, macOS or WSL):
+
+```bash
+cd 2-terraform/files && terraform plan                  # apply when the plan is what you expect
+ansible-playbook -i HOST, -u root homelab-report/deploy.yml --check --diff   # dry run: changes nothing
+ansible-playbook -i HOST, -u root homelab-report/deploy.yml                  # deploy
+```
+
+For the Pi use your own sudo user instead of `root`, and add `--ask-become-pass`. Each folder's README
+has its exact command, and a copy-it-yourself option for the scripts.
+
+**With Semaphore** ([setup](9-semaphore/README.md)): add this repo once, then make one template per
+playbook. Tick **Dry Run** and **Diff** the first time. Merging doesn't deploy hosts by itself, you
+press Run.
+
+## Catching a hand edit
+
+A dry run shows what would change and changes nothing. Add `-e fail_on_drift=true` and it also
+**fails** when a host differs from the repo, so something can alert on it. Schedule that nightly in
+Semaphore (arguments `--check --diff --extra-vars=fail_on_drift=true`) and a script someone edited on
+a server shows up the next morning. It checks the files each playbook installs, not everything on
+the machine.
+
+## What isn't in the repo
+
+- **Secrets.** Tokens, passwords, keys and the Telegram bot stay on the hosts or in Semaphore's store.
+- **Device settings.** The router and AdGuard settings, NFS exports, and Proxmox storage and backup
+  jobs live on the machines and aren't versioned yet.
+- **Semaphore's own settings** (templates, schedules). They're in its database, backed up nightly.

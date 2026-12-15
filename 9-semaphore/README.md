@@ -54,6 +54,16 @@ user, and runs a systemd service capped at 1 GB of RAM.
 > ⚠️ Move your Terraform state off a local file first. Semaphore uses a fresh checkout every run and can't
 > see a state file on your PC. Use a remote backend before you schedule anything.
 
+### Nightly checks and alerts
+- **Drift checks for scripts.** Copy a deploy template and add the arguments
+  `--check --diff --extra-vars=fail_on_drift=true`. Scheduled nightly, it changes nothing and **fails**
+  when a host's scripts differ from the repo.
+- **Be told.** Semaphore only alerts on a failed run. Set `SEMAPHORE_TELEGRAM_ALERT=true`,
+  `SEMAPHORE_TELEGRAM_TOKEN` and `SEMAPHORE_TELEGRAM_CHAT` (put the last two in a root-only file and load
+  it with a systemd drop-in), then turn on alerts in the project's settings. A plain `terraform plan` also
+  ends green when it finds changes, so give the Terraform check `TF_CLI_ARGS_plan=-detailed-exitcode` too.
+- Each run also sends a success message. Tick **Suppress success notifications** on a template if that is noisy.
+
 ### Backups
 [`backup.sh`](backup.sh) saves everything Semaphore needs in one file per run: the database (a consistent
 copy, even while it's running), `/etc/semaphore` (its encryption key and any secrets files) and the
