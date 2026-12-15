@@ -3,6 +3,12 @@
 Argo CD runs in the cluster, reads this repo and applies what has been merged to `main`.
 Renovate opens a pull request, a person merges it, Argo CD applies it.
 
+> ⚠️ **Following this repo to build your own cluster? Don't apply `apps/` as it is.**
+> It points at **this** repo, so your cluster would run my apps, and my future changes would reach
+> it too. Fork the repo first, change `repoURL` in `apps/apps.yaml` (twice) and `apps/root.yaml` to
+> your fork, and remove the files in `7-all-the-apps` that you don't want. The ones you keep still
+> hold my domain and addresses.
+
 ## Rules
 
 - **One file, one app.** `apps/apps.yaml` makes an Application for every file in `7-all-the-apps`,
