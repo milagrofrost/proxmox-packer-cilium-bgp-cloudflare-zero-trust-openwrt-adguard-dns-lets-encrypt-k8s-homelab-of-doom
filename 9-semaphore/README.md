@@ -54,11 +54,26 @@ user, and runs a systemd service capped at 1 GB of RAM.
 > ⚠️ Move your Terraform state off a local file first. Semaphore uses a fresh checkout every run and can't
 > see a state file on your PC. Use a remote backend before you schedule anything.
 
-### Backups (keep them off this machine)
-- `/var/lib/semaphore/semaphore.sqlite`, copied with `sqlite3 ... ".backup"`, not while it's mid-write.
-- `/etc/semaphore/config.json`. Its `access_key_encryption` value is the important one: without it every
-  secret stored in Semaphore is unreadable.
-- Your Terraform state.
+### Backups
+[`backup.sh`](backup.sh) saves everything Semaphore needs in one file per run: the database (a consistent
+copy, even while it's running), `/etc/semaphore` (its encryption key and any secrets files) and the
+Terraform state kept on the machine. It checks the copy before calling it good, and keeps 30 days.
+
+```bash
+sudo DEST=/path/to/backups ./backup.sh --dry-run    # shows what it would save, writes nothing
+sudo DEST=/path/to/backups ./backup.sh              # takes a backup
+```
+
+Run it nightly from cron, for example `/etc/cron.d/semaphore-backup`:
+`0 9 * * * root DEST=/path/to/backups /usr/local/sbin/semaphore-backup.sh`.
+
+- **Keep `DEST` private and off the machine's own disk.** The backup holds the key that decrypts every
+  secret stored in Semaphore, so don't put it on an NFS export other machines can read.
+- Set `STATUS_FILE` to get a one-line `OK` or `FAIL` after each run, for a monitor to read, and
+  `REQUIRE_MOUNT` to refuse to run when a backup drive isn't mounted.
+- **Restore:** stop Semaphore, unpack the archive, copy `semaphore.sqlite` to `/var/lib/semaphore/`,
+  `etc-semaphore/` to `/etc/semaphore/` and `tfstate/` to `/var/lib/semaphore/tfstate/` (keep the
+  owners and modes), then start it again.
 
 ### Remove it
 ```bash
