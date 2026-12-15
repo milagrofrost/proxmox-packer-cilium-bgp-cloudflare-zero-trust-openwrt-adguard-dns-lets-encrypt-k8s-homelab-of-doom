@@ -1,9 +1,9 @@
 > 📹 **Following my YouTube video, or want the simpler setup?** Use the
 > [`first-iteration`](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/tree/first-iteration)
-> branch. It's this repo as it was when I recorded the
-> [walkthrough](https://www.youtube.com/watch?v=gD1FABxaHek): a simpler setup that stays true to the
-> video, and is now dated (older versions, a few issues I fixed later). The video is also a good place
-> to look if you hit the same snags I did. **This `main` branch is where the homelab is today.**
+> branch. It's this repo just after I recorded the
+> [walkthrough](https://www.youtube.com/watch?v=gD1FABxaHek): the same guide plus the fixes I made that
+> week, so it follows the video closely, but it's now dated (older versions). The video is also a good
+> place to look if you hit the same snags I did. **This `main` branch is where the homelab is today.**
 
 I hope you like my repo name. 😎 Shoutout to Github Co-Pilot for the assist on these docs. 🤖 And I blame Github Co-Pilot for any errors in the docs. 😅 I could never. 🙌
 
