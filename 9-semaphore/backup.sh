@@ -29,6 +29,7 @@ status() {   # same shape as the other backup status files: "<epoch> <iso time> 
   [ -n "${STATUS_FILE:-}" ] || return 0
   mkdir -p "$(dirname "$STATUS_FILE")"
   echo "$(date +%s) $(date -Is) $1" > "$STATUS_FILE"
+  chmod 0644 "$STATUS_FILE"   # one line, no secrets; monitors on other machines read it
 }
 fail() { echo "FAIL: $*" >&2; status "FAIL $*"; exit 1; }
 trap 'fail "unexpected error near line $LINENO"' ERR
@@ -57,7 +58,8 @@ cp -a "$CONF_DIR" "${WORK}/etc-semaphore"
 # 3. Terraform state, if this machine holds any.
 [ -d "$STATE_DIR" ] && cp -a "$STATE_DIR" "${WORK}/tfstate"
 
-echo "would include:"; (cd "$WORK" && find . -type f -printf '  %p (%s bytes)\n' | sort)
+if [ "$DRY" -eq 1 ]; then echo "would include:"; else echo "including:"; fi
+(cd "$WORK" && find . -type f -printf '  %p (%s bytes)\n' | sort)
 if [ "$DRY" -eq 1 ]; then echo "dry run: nothing written to ${DEST}, no status file, nothing pruned"; exit 0; fi
 
 # 4. One archive, then check it is readable and has what a restore needs.
