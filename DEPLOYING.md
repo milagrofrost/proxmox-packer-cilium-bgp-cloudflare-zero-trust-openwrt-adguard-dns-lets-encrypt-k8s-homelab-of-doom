@@ -46,6 +46,20 @@ a server shows up the next morning. The Pi and Proxmox playbooks also flag scrip
 service units that nothing in the repo installs, so a file dropped on a host by hand is caught too
 (see [ansible/](ansible/README.md)).
 
+## Checks on pull requests
+
+Two workflows run on every pull request. Each check inside them runs only when files it covers change,
+so a docs-only change finishes in seconds.
+
+- **[Validate](.github/workflows/validate.yml)** covers the apps: manifests, Helm charts and the repo's
+  rules. It's required to merge.
+- **[Hosts](.github/workflows/hosts.yml)** covers what lands on the hosts: playbook syntax (with the
+  same Ansible Semaphore uses) and a test of the stray-file check, `shellcheck` and a compile check on
+  the scripts, the daily report's tests, and the Semaphore settings record. It isn't required yet.
+
+After a merge, the daily [access check](.github/workflows/access-check.yml) confirms that every
+published app still asks for a sign-in.
+
 ## What isn't in the repo
 
 - **Secrets.** Tokens, passwords, keys and the Telegram bot stay on the hosts or in Semaphore's store.
