@@ -30,6 +30,8 @@ It is **public**.
 - A Deployment that mounts a volume uses `strategy: Recreate`.
 - A placeholder other than `Secret` data needs an `ignoreDifferences` entry in
   `argocd/apps/apps.yaml`, or a sync writes it over the real value.
+- The [Validate](.github/workflows/validate.yml) check enforces several of these. A new public
+  hostname, or an exception to a rule, goes in `.github/validate/rules.yaml`; say so in the pull request.
 - The `cloudflare-api-token-secret` in each file is a placeholder that reflector fills from
   `default`. Real secrets are created by hand and never committed.
 - LoadBalancer addresses come from the Cilium pool in `3-k8s-setup/files/lb-pool.yaml`.
@@ -68,7 +70,8 @@ status in them may have moved on, so check the cluster.
 For reviewers of pull requests, including Codex.
 
 - Treat as serious: a secret or private detail, an image without a version and digest, a new
-  `TunnelBinding` (it puts an app on the internet), or anything that would delete or orphan data.
+  `TunnelBinding` (it puts an app on the internet), a new entry in `.github/validate/rules.yaml`, or
+  anything that would delete or orphan data.
 - Check new and changed app files against the rules above and [UPDATES.md](UPDATES.md).
 - For an image update, treat a new major version as serious, and any version change to an app with a
   database or to Home Assistant as needing a backup first.

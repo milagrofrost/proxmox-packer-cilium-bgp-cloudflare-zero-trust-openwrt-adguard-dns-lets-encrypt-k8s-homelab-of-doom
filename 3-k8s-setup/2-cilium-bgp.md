@@ -53,8 +53,6 @@ spec:
       peerASN: 65010
       peerAddress: 10.10.101.1
       peerConfigRef:
-        group: cilium.io
-        kind: CiliumBGPPeerConfig
         name: cilium-peer  # linked to the CiliumBGPPeerConfig object below
   nodeSelector:
     matchLabels:
