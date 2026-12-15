@@ -37,6 +37,8 @@ reports any that don't ask for a sign-in.
   (ignored by git), so back it up. To keep it somewhere else, such as a server that runs scheduled checks,
   set its path when you initialise, and leave `provider.tf` alone:
   `TF_CLI_ARGS_init="-backend-config=path=/path/to/cloudflare.tfstate" terraform init`
+- **Passing `allowed_emails` as an environment variable** (`TF_VAR_allowed_emails`) works too. Write it as
+  one line: `[{email={email="a@example.com"}},{email={email="b@example.com"}}]`.
 - **The provider is pinned to `5.0.0-alpha1`.** It is an alpha, and later 5.x releases changed attribute
   names. Run `terraform plan` and read it before moving to a newer one.
 - **Unsupported attribute errors** usually mean the provider version doesn't match the code.
