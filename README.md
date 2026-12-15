@@ -79,6 +79,9 @@ The bare minimum requirements to run the core services ⚙️ and not any other 
 - [🚑 Claude to the Rescue](8-claude-to-the-rescue/README.md)  
   How Claude Code got this homelab healthy again after a year or more of hobbling along. 🤖
 
+- [🤖 Semaphore (optional)](9-semaphore/README.md)  
+  A small web UI to run Terraform on a schedule (drift detection), apply changes, and deploy scripts to your hosts. 🔍
+
 
 ## 👤 Who am I?
 
