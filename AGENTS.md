@@ -13,13 +13,19 @@ It is **public**.
   anything to the internet.
 - **Merging to `main` deploys.** Argo CD applies most apps by itself; read [UPDATES.md](UPDATES.md)
   before changing one. Change apps through a pull request, not with `kubectl apply`.
+- **Hosts get their scripts from this repo.** What runs on the Proxmox host and the Pi lives in
+  `homelab-report/`, `proxmox-host/` and `pi/`, and is deployed with Semaphore or `ansible-playbook`
+  (see [DEPLOYING.md](DEPLOYING.md)). Don't edit or add scripts on a host by hand: change the repo,
+  merge, dry-run with `--check --diff`, then deploy. If something must be fixed live, put the same
+  change in the repo straight after.
 
 ## Adding or changing an app (`7-all-the-apps/`)
 
 - **One file per app, named after it**, such as `homeass.yaml`: Namespace, Secret, Service, PV, PVC,
   Deployment, Gateway, HTTPRoute, TunnelBinding, as far as the app needs them. A database may have
   its own file (`mybibliotheca-db.yaml`). Don't invent files like `external.yaml`.
-  `template/template.yaml` is the starting point.
+  `template/template.yaml` is the starting point. Don't rename an app's file: Argo CD names the
+  app after it, so a rename makes it a different app.
 - Say what a new app is for in a `catalog.frostbit.in/purpose` annotation on its Namespace. The
   [catalog page](7-all-the-apps/catalog.yaml) finds the rest by itself.
 - Each app has its own namespace. Persistent data goes on the NFS server, under `/nfsshare/apps/<app>`.
