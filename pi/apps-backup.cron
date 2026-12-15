@@ -1,0 +1,2 @@
+# Nightly app snapshot. Database copies are made on k8s-m1 at 03:45 New York time, before this runs.
+30 9 * * * root /usr/local/sbin/apps-backup.sh >> /var/log/apps-backup.log 2>&1

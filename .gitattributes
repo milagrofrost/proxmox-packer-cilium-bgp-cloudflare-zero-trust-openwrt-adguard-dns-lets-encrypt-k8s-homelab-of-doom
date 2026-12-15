@@ -1,3 +1,5 @@
 *.sh text eol=lf
 *.py text eol=lf
 homelab-report/*.cron text eol=lf
+pi/*.cron text eol=lf
+pi/*.exclude text eol=lf
