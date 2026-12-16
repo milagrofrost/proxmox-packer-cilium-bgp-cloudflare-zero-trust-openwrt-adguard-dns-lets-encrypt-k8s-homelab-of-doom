@@ -4,7 +4,7 @@
 
 1. [Renovate](renovate.json) opens a pull request when a pinned image has a newer version.
 2. You read it and merge it.
-3. Argo CD applies it within a few minutes. Some apps wait for **Sync** (see below).
+3. Argo CD applies it within seconds if the GitHub webhook is set up (see [argocd/README.md](argocd/README.md)), otherwise within the hour. Some apps wait for **Sync** (see below).
 4. The daily health report lists waiting updates and anything that differs from the repo.
 
 Argo CD's page is at argocd.frostbit.in, behind the Cloudflare Access sign-in. Its rules are in [argocd/README.md](argocd/README.md).

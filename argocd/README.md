@@ -25,6 +25,24 @@ Renovate opens a pull request, a person merges it, Argo CD applies it.
   Access sign-in, and on the home network by its own address. Argo CD's own `admin` login is a second
   lock. The `argocd` command line won't get through Access; use `--port-forward` or the home address.
 
+## Webhook from GitHub
+
+Argo CD asks GitHub for changes every hour as a fallback, and at once when GitHub calls its webhook.
+The webhook path skips the Cloudflare sign-in (see [4-zero-trust](../4-zero-trust/terraform/README.md)),
+and Argo CD refuses a call that isn't signed with the shared secret.
+
+1. Make a secret and keep it out of git:
+
+       SECRET=$(openssl rand -hex 20)
+       kubectl -n argocd patch secret argocd-secret --type merge \
+         -p "{\"stringData\":{\"webhook.github.secret\":\"$SECRET\"}}"
+       kubectl -n argocd rollout restart deploy argocd-server
+
+2. In the GitHub repo, Settings > Webhooks > Add webhook: payload URL `https://argocd.frostbit.in/api/webhook`,
+   content type `application/json`, the same secret, and only the **push** event.
+
+3. Under Recent Deliveries, a green tick means it got through. Merge something and the app refreshes in seconds.
+
 Single sign-on (`dex`) and notifications are switched off to save memory.
 
 ## Install or upgrade
