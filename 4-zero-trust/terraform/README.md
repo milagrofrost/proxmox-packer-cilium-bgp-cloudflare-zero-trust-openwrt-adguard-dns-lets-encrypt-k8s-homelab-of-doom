@@ -45,8 +45,10 @@ Same idea as the [Proxmox Terraform](../../semaphore/README.md) templates: one t
    and a variable group with the `TF_VAR_*` values and `TF_CLI_ARGS_init`, but **not**
    `TF_CLI_ARGS_plan=-detailed-exitcode`. With it, a plan that finds changes exits non-zero and the run
    fails before you can confirm. Read the plan, then confirm.
-3. **Drift template:** the same path, with the variable group that does have `-detailed-exitcode`, scheduled
-   nightly with **plan** on. A non-empty plan fails the run, which sends the alert.
+3. **Drift template (optional):** the same path, with the variable group that does have
+   `-detailed-exitcode`. Run it by hand. **Don't schedule it:** this provider always reports one change on
+   the policy, so a nightly plan would fail every night. The nightly
+   [config check](../access-config-check/README.md) does that job.
 4. Refresh [settings.json](../../semaphore/settings.json) afterwards, as the Semaphore README says.
 
 Apply from one place only. The state is a single file, so applying from a laptop as well splits it.
