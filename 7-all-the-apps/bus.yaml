@@ -208,7 +208,7 @@ data:
     # ---------------------------------------------------------------- the hub
 
     def listen(token):
-        from websocket import WebSocketTimeoutException, create_connection  # websocket-client, pip-installed into /tmp
+        from websocket import WebSocketBadStatusException, WebSocketTimeoutException, create_connection  # websocket-client, pip-installed into /tmp
         auth = {"Authorization": f"Bearer {token}", "x-tenant-id": TENANT}
         neg = post_json(f"{API}/livevehiclehub/negotiate?x-tenant-id={TENANT}&negotiateVersion=1", None, auth)
         log("negotiate: transports", [t.get("transport") for t in neg.get("availableTransports", [])])
@@ -217,7 +217,14 @@ data:
             raise Stop("hub negotiate gave no connection id")
         url = (API.replace("https://", "wss://") +
                f"/livevehiclehub?x-tenant-id={TENANT}&id={conn}&access_token={token}")
-        ws = create_connection(url, header=[f"x-tenant-id: {TENANT}"], timeout=20)
+        try:
+            # Sent the way the site's own page does it: its Origin, the token in the query (a browser cannot set
+            # headers on a websocket), plus the same headers the negotiate call accepted.
+            ws = create_connection(url, origin="https://myridek12.tylerapp.com", timeout=20,
+                                   header=[f"x-tenant-id: {TENANT}", f"Authorization: Bearer {token}"])
+        except WebSocketBadStatusException as e:  # the status and the server's own words, never the URL (it has the token)
+            body = (e.resp_body or b"")[:150]
+            raise Stop(f"hub websocket refused: HTTP {e.status_code} {body.decode('utf-8', 'replace')}".strip())
         ws.send(json.dumps({"protocol": "json", "version": 1}) + RS)
         log("hub: connected, listening for", LISTEN_SECONDS, "seconds")
         end, last_ping, seen = time.time() + LISTEN_SECONDS, 0.0, 0
