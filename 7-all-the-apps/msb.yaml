@@ -13,7 +13,7 @@
 #    Run it now:   kubectl -n msb create job --from=cronjob/msb-sync msb-sync-now
 #    Its log:      kubectl -n msb logs job/msb-sync-now
 #    The login is a Secret created by hand and never committed:
-#      kubectl -n msb create secret generic msb-login "--from-literal=username=<user>" "--from-literal=password=<password>"
+#      kubectl -n msb create secret generic myschoolbucks-login "--from-literal=username=<user>" "--from-literal=password=<password>"
 #    The page layout was read from a browser capture, so a site redesign shows up as ok: false.
 #
 # Any app that uses the code belongs in this file, in this namespace.
@@ -299,7 +299,7 @@ data:
 
     def main():
         if not USER or not PASSWORD:
-            log("no login (secret msb-login with keys username and password), nothing to do")
+            log("no login (secret myschoolbucks-login with keys username and password), nothing to do")
             return 0
         try:
             students = run()
@@ -381,9 +381,9 @@ spec:
             - {name: MQTT_HOST, value: service.mosquito.svc.cluster.local}
             - {name: TOPIC_PREFIX, value: msb}
             - name: MSB_USERNAME
-              valueFrom: {secretKeyRef: {name: msb-login, key: username, optional: true}}
+              valueFrom: {secretKeyRef: {name: myschoolbucks-login, key: username, optional: true}}
             - name: MSB_PASSWORD
-              valueFrom: {secretKeyRef: {name: msb-login, key: password, optional: true}}
+              valueFrom: {secretKeyRef: {name: myschoolbucks-login, key: password, optional: true}}
             - name: MQTT_USER
               valueFrom: {secretKeyRef: {name: mqtt, key: user, optional: true}}
             - name: MQTT_PASSWORD
