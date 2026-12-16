@@ -35,3 +35,41 @@ resource "cloudflare_zero_trust_access_policy" "default" {
     }
   }]
 }
+
+# GitHub can't sign in with Google, so Argo CD's webhook path skips the sign-in. Cloudflare picks the
+# most specific application, so everything else on argocd.<domain> still asks. Argo CD itself checks
+# the webhook's signature with a shared secret (see argocd/README.md), so a request without it is refused. Only GitHub's addresses get through the bypass.
+# GitHub's webhook sender addresses, from https://api.github.com/meta (the "hooks" list). They change
+# now and then: if GitHub's Recent Deliveries start failing, refresh this list and apply.
+locals {
+  github_hook_ips = [
+    "9.234.106.48/28",
+    "9.234.98.160/28",
+    "9.234.98.176/28",
+    "192.30.252.0/22",
+    "185.199.108.0/22",
+    "140.82.112.0/20",
+    "143.55.64.0/20",
+    "2a0a:a440::/29",
+    "2606:50c0::/32",
+  ]
+}
+
+resource "cloudflare_zero_trust_access_application" "argocd_webhook" {
+  zone_id                   = data.cloudflare_zones.default.result[0].id
+  name                      = "Argo CD webhook"
+  domain                    = "argocd.${var.cloudflare_zone}/api/webhook"
+  type                      = "self_hosted"
+  session_duration          = "24h"
+  auto_redirect_to_identity = false
+}
+
+resource "cloudflare_zero_trust_access_policy" "argocd_webhook" {
+  account_id = var.cloudflare_account_id
+  app_id     = cloudflare_zero_trust_access_application.argocd_webhook.id
+  name       = "Argo CD webhook bypass"
+  precedence = "100"
+  decision   = "bypass"
+
+  include = [for range in local.github_hook_ips : { ip = { ip = range } }]
+}

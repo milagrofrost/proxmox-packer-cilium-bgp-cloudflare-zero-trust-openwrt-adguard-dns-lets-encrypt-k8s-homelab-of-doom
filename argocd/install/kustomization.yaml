@@ -45,3 +45,5 @@ patches:
       name: argocd-cm
     data:
       url: https://argocd.frostbit.in
+      # Polling is only the fallback now: GitHub calls the webhook on a push.
+      timeout.reconciliation: 1h
