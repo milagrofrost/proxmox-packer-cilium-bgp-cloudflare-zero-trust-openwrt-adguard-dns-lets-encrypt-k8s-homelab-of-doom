@@ -15,6 +15,12 @@
 #             speed, logTime, ...}]}, each fix twice. Which bus is the student's is NOT in the feed: the job reads it from
 #             /api/student (the morning run's bus and pickup stop, published as bus/stop; BUS_ID, STOP_LAT and STOP_LON override).
 #             bus/vehicles = all buses (every 60 s), bus/mine = the student's bus + distance_m to the stop.
+#   ROUTE     /api/student also has the run's planned route: runDetail = segments in driving order, each a WKT line, planned
+#             minutes, and the id of the stop it DEPARTS from (checked: no gaps, the pickup point is exactly where the first
+#             segment of the pickup stop starts, 21.1 planned min vs 21.5 scheduled). The bus fix is projected onto that route;
+#             ETA = planned driving time left x the pace the bus has kept against the plan (0.7-1.8). Published retained:
+#               bus/eta    {"minutes", "arrives": "08:14", "state": driving|waiting|at_stop, "time"}   (nothing once passed/off route)
+#               bus/route  {"coords": [[lat, lon], ...] bus -> stop along the planned route, "dist_m", "dur_s", "time"}
 #   OLD NOTE  (v1, before the above) the message names and fields the hub sends, and whether the client must "subscribe" first. That is why
 #             v1 only listens and logs every frame (type, target, first 1500 chars of the arguments) and publishes the
 #             last few to MQTT. Run it once while the bus is moving, read the log, then v2 gets real sensors.
@@ -61,6 +67,8 @@ data:
     import urllib.error
     import urllib.parse
     import urllib.request
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
 
     USER = os.environ.get("BUS_USERNAME", "")
     PASSWORD = os.environ.get("BUS_PASSWORD", "")
@@ -78,6 +86,7 @@ data:
     STOP_LAT = os.environ.get("STOP_LAT", "")  # the stop, for distance_m on bus/mine (optional)
     STOP_LON = os.environ.get("STOP_LON", "")
     FLUSH_SECONDS = int(os.environ.get("FLUSH_SECONDS", "60"))
+    TIMEZONE = os.environ.get("TZ", "America/New_York")
     CLIENT_VERSION = os.environ.get("CLIENT_VERSION", "2026.4.10+5d9368")  # what the site's own page sends as x-client-version
 
 
@@ -272,16 +281,157 @@ data:
                 bus = str(run.get("assetUniqueId") or run.get("activeVehicle") or "")
                 when = str((pick or {}).get("stopTime") or "")[11:16]  # "1900-01-01T08:11:31" -> "08:11"
                 if pick and bus and when and when < "12:00":  # a morning pickup
-                    found[(when, bus, round(pick["stopLat"], 5), round(pick["stopLong"], 5))] = (run.get("runName") or "", pick)
+                    found[(when, bus, round(pick["stopLat"], 5), round(pick["stopLong"], 5))] = (run.get("runName") or "", pick, run)
         log(f"student call: {len(data) if isinstance(data, list) else 0} student(s), morning run(s): "
-            + (", ".join(f"{name!r} bus {k[1]} pickup {k[0]}" for k, (name, _) in sorted(found.items())) or "none"))
+            + (", ".join(f"{name!r} bus {k[1]} pickup {k[0]}" for k, (name, _, _r) in sorted(found.items())) or "none"))
         if not found:
             return None
         if len(found) > 1:
             log("student call: more than one distinct morning stop, using the earliest")
         when, bus, lat, lon = min(found)
-        name, pick = found[(when, bus, lat, lon)]
-        return {"bus": bus, "lat": pick["stopLat"], "lon": pick["stopLong"], "time": when, "run": name}
+        name, pick, run = found[(when, bus, lat, lon)]
+        return {"bus": bus, "lat": pick["stopLat"], "lon": pick["stopLong"], "time": when, "run": name,
+                "time_full": str(pick.get("stopTime") or "")[11:19], "stop_id": pick.get("stopId"),
+                "detail": run.get("runDetail") or []}
+    # ---------------------------------------------------------------- the planned route and the ETA
+
+    def parse_line(wkt):
+        """'LINESTRING (lon lat, lon lat, ...)' -> [(lat, lon), ...]"""
+        return [(float(la), float(lo)) for lo, la in re.findall(r"(-?\d+\.\d+) (-?\d+\.\d+)", wkt or "")]
+
+
+    def build_route(detail, stop_id):
+        """The run's planned route from /api/student: runDetail is a list of segments in driving order (checked against the
+        real answer: no gaps, the last ends at the school). Each has a WKT line, a planned time in minutes and the id of the
+        stop it DEPARTS from, so the pickup point is where the first segment of that stop starts.
+        Returns {"pts": [(lat, lon)], "dist": [m along], "mins": [planned minutes along], "stop_idx": i} or None."""
+        pts, dist, mins = [], [], []
+        d = t = 0.0
+        stop_idx = None
+        for seg in detail:
+            coords = parse_line(seg.get("directionGeomLine"))
+            if len(coords) < 2:
+                continue
+            length = sum(distance_m(*coords[i], *coords[i + 1]) for i in range(len(coords) - 1)) or 1.0
+            minutes = float(seg.get("time") or 0)
+            if not pts:
+                pts.append(coords[0]); dist.append(0.0); mins.append(0.0)
+            else:
+                gap = distance_m(*pts[-1], *coords[0])
+                if gap > 1:  # normally 0: the segments join up
+                    d += gap
+                    pts.append(coords[0]); dist.append(d); mins.append(t)
+            if stop_idx is None and seg.get("stopId") == stop_id:
+                stop_idx = len(pts) - 1
+            t0, run = t, 0.0
+            for i in range(1, len(coords)):
+                step = distance_m(*coords[i - 1], *coords[i])
+                run += step
+                d += step
+                t = t0 + minutes * run / length
+                pts.append(coords[i]); dist.append(d); mins.append(t)
+        if stop_idx is None or len(pts) < 2:
+            return None
+        return {"pts": pts, "dist": dist, "mins": mins, "stop_idx": stop_idx}
+
+
+    def clamp(x, lo, hi):
+        return max(lo, min(hi, x))
+
+
+    class Tracker:
+        """Where the bus is on its planned route, and when it will be at the pickup stop. The bus's fix is projected onto
+        the route (after the first fix only near where it was last, so a route that crosses itself cannot jump). The ETA is
+        the planned driving time left, times the pace the bus has kept against the plan over the last minutes."""
+
+        def __init__(self, route, scheduled=None):
+            self.route, self.scheduled, self.last, self.history = route, scheduled, None, []
+
+        def locate(self, lat, lon, lo, hi):
+            r = self.route
+            coslat = math.cos(math.radians(lat))
+            best = None
+            for i in range(max(0, lo), min(len(r["pts"]) - 1, hi)):
+                (a1, o1), (a2, o2) = r["pts"][i], r["pts"][i + 1]
+                ax, ay = (o1 - lon) * coslat * 111320, (a1 - lat) * 110540
+                bx, by = (o2 - lon) * coslat * 111320, (a2 - lat) * 110540
+                dx, dy = bx - ax, by - ay
+                seg2 = dx * dx + dy * dy
+                u = clamp(-(ax * dx + ay * dy) / seg2, 0, 1) if seg2 else 0.0
+                off = math.hypot(ax + u * dx, ay + u * dy)
+                if best is None or off < best[0]:
+                    best = (off, i, u)
+            return best
+
+        def update(self, lat, lon, fix_time, now):
+            """One bus fix (fix_time and now in epoch seconds). Returns a dict with a "state" and, when it has one, "minutes"."""
+            r = self.route
+            window = (0, len(r["pts"])) if self.last is None else (self.last - 20, self.last + 600)
+            best = self.locate(lat, lon, *window)
+            if best is None or best[0] > 250:
+                best = self.locate(lat, lon, 0, len(r["pts"]))  # lost it near the last place: look everywhere
+            if best is None or best[0] > 250:
+                return {"state": "off_route", "off_m": round(best[0]) if best else None}
+            off, i, u = best
+            self.last = i
+            along = r["dist"][i] + u * (r["dist"][i + 1] - r["dist"][i])
+            planned = r["mins"][i] + u * (r["mins"][i + 1] - r["mins"][i])
+            stop_along, stop_planned = r["dist"][r["stop_idx"]], r["mins"][r["stop_idx"]]
+            self.history = [h for h in self.history if h[0] > fix_time - 600] + [(fix_time, planned)]
+            pace = 1.0
+            if len(self.history) > 1:
+                real_min = (self.history[-1][0] - self.history[0][0]) / 60
+                plan_min = self.history[-1][1] - self.history[0][1]
+                if real_min >= 3 and plan_min >= 1.5:
+                    pace = clamp(real_min / plan_min, 0.7, 1.8)
+            out = {"progress_m": round(along), "off_m": round(off), "pace": round(pace, 2),
+                   "remaining_m": round(stop_along - along), "route": self.ahead(i, u)}
+            if stop_along - along < -120:
+                return dict(out, state="passed")
+            if stop_along - along <= 60:
+                return dict(out, state="at_stop", minutes=0.0, arrives=clock_text(now))
+            left = max(0.0, stop_planned - planned) * pace
+            if along < 150 and self.scheduled and self.scheduled > now and len(self.history) < 3:
+                # still at the start of the run before its time: believe the timetable
+                return dict(out, state="waiting", minutes=round((self.scheduled - now) / 60, 1), arrives=clock_text(self.scheduled))
+            return dict(out, state="driving", minutes=round(left, 1), arrives=clock_text(now + left * 60))
+
+        def ahead(self, i, u):
+            """The planned route from the bus to the stop, a point every 25 m or so, for the map."""
+            r = self.route
+            lat = r["pts"][i][0] + u * (r["pts"][i + 1][0] - r["pts"][i][0])
+            lon = r["pts"][i][1] + u * (r["pts"][i + 1][1] - r["pts"][i][1])
+            out = [(lat, lon)]
+            for p in r["pts"][i + 1:r["stop_idx"] + 1]:
+                if distance_m(*out[-1], *p) >= 25:
+                    out.append(p)
+            if out[-1] != r["pts"][r["stop_idx"]] and r["stop_idx"] > i:
+                out.append(r["pts"][r["stop_idx"]])
+            return [[round(a, 6), round(b, 6)] for a, b in out]
+
+
+    def clock_text(epoch):
+        try:
+            return datetime.fromtimestamp(epoch, ZoneInfo(TIMEZONE)).strftime("%H:%M")
+        except Exception:  # no time zone database in the image: the pod's own idea of local time
+            return time.strftime("%H:%M", time.localtime(epoch))
+
+
+    def today_at(hms):
+        """'08:11:31' today in school time -> epoch seconds, or None."""
+        try:
+            now = datetime.now(ZoneInfo(TIMEZONE))
+            h, m, sec = (int(x) for x in (hms.split(":") + ["0", "0"])[:3])
+            return now.replace(hour=h, minute=m, second=sec, microsecond=0).timestamp()
+        except Exception:
+            return None
+
+
+    def fix_epoch(text):
+        try:
+            return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
     def mine(vehicles, bus_id, stop):
         """The student's bus, as one small message, or None while it has not been heard from."""
         v = vehicles.get(bus_id) if bus_id else None
@@ -315,6 +465,16 @@ data:
         log("hub: connected, listening for", LISTEN_SECONDS, "seconds; bus", bus_id or "(not chosen)", "; stop", "known" if stop else "unknown")
         end, last_ping, last_flush, seen = time.time() + LISTEN_SECONDS, 0.0, 0.0, 0
         vehicles, buf, shown = {}, "", 0
+        route = build_route(chosen["detail"], chosen["stop_id"]) if chosen and chosen.get("detail") else None
+        if route:
+            at = route["pts"][route["stop_idx"]]
+            log(f"route: {len(route['pts'])} points, {route['dist'][-1] / 1000:.1f} km, planned {route['mins'][-1]:.0f} min; "
+                f"pickup {route['dist'][route['stop_idx']] / 1000:.1f} km / {route['mins'][route['stop_idx']]:.1f} min along, "
+                f"{distance_m(*at, *stop):.0f} m from the stop point" if stop else "route: built")
+        elif chosen:
+            log("route: none (the run has no usable planned route)")
+        tracker = Tracker(route, today_at(chosen["time_full"]) if chosen else None) if route else None
+        last_fix = None
         stop_msg = [(f"{TOPIC}/stop", json.dumps({"lat": stop[0], "lon": stop[1], "bus": bus_id,
                                                   "run": (chosen or {}).get("run", ""), "time": (chosen or {}).get("time", "")}), True)] if stop else []
         mqtt_publish(discovery() + stop_msg + [status(True, "listening")])
@@ -327,6 +487,18 @@ data:
                 me = mine(vehicles, bus_id, stop)
                 if me:
                     out.append((f"{TOPIC}/mine", json.dumps(me), True))
+                    fix = fix_epoch(me.get("time"))
+                    if tracker and fix and fix != last_fix and time.time() - fix < 300:  # a new, recent fix
+                        last_fix = fix
+                        res = tracker.update(me["lat"], me["lon"], fix, time.time())
+                        log("eta:", {k: v for k, v in res.items() if k != "route"})
+                        if res.get("minutes") is not None:
+                            out.append((f"{TOPIC}/eta", json.dumps({"minutes": res["minutes"], "arrives": res["arrives"],
+                                                                     "state": res["state"], "time": int(time.time())}), True))
+                        if res.get("route") and res["state"] in ("driving", "waiting", "at_stop"):
+                            out.append((f"{TOPIC}/route", json.dumps({"coords": res["route"], "dist_m": res["remaining_m"],
+                                                                       "dur_s": round((res.get("minutes") or 0) * 60),
+                                                                       "time": int(time.time())}), True))
                 mqtt_publish(out + [status(True, "listening")])
                 log(f"hub: {seen} message(s), {len(vehicles)} bus(es)" + (f", mine {me}" if me else ""))
                 last_flush = time.time()
