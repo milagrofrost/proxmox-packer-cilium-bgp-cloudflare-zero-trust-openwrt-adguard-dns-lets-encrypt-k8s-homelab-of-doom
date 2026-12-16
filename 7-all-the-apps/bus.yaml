@@ -12,8 +12,9 @@
 #             student on run "2715 UES PM" with pickup/dropoff times.
 #   FEED      (seen in the site's own websocket 2026-12-16) no subscribe call is needed: the hub pushes every bus in the
 #             district as {"target":"NewLocation","arguments":[{assetUniqueId (the bus number), latitude, longitude, heading,
-#             speed, logTime, ...}]}, each fix twice. Which bus is the student's is NOT in the feed: set BUS_ID (and STOP_LAT/STOP_LON)
-#             on the CronJob once known. bus/vehicles = all buses (every 60 s), bus/mine = that bus + distance_m to the stop.
+#             speed, logTime, ...}]}, each fix twice. Which bus is the student's is NOT in the feed: the job reads it from
+#             /api/student (the morning run's bus and pickup stop, published as bus/stop; BUS_ID, STOP_LAT and STOP_LON override).
+#             bus/vehicles = all buses (every 60 s), bus/mine = the student's bus + distance_m to the stop.
 #   OLD NOTE  (v1, before the above) the message names and fields the hub sends, and whether the client must "subscribe" first. That is why
 #             v1 only listens and logs every frame (type, target, first 1500 chars of the arguments) and publishes the
 #             last few to MQTT. Run it once while the bus is moving, read the log, then v2 gets real sensors.
@@ -242,25 +243,10 @@ data:
         return answer, cookies
 
 
-    KEEP_TEXT = re.compile(r"(id|guid|run|asset|vehicle|direction|type|time|lat|lon|lng)", re.I)
-
-
-    def shape(v, key=""):
-        """A privacy-safe picture of a JSON answer for the log: numbers, booleans and ids stay; every other text
-        (names, addresses) becomes <str>; long lists are cut to 3 items. For learning the format, not for keeping."""
-        if isinstance(v, dict):
-            return {k: shape(x, k) for k, x in v.items()}
-        if isinstance(v, list):
-            out = [shape(x, key) for x in v[:3]]
-            return out + [f"+{len(v) - 3} more"] if len(v) > 3 else out
-        if isinstance(v, str):
-            return v if KEEP_TEXT.search(key) and len(v) <= 40 else "<str>"
-        return v
-
-
-    def describe_student(token):
-        """v1 discovery: ask the API the page asks (/api/student) and log its shape, so the student's run, stop and bus
-        can be found. Never stops the run if it fails."""
+    def choose_run(token):
+        """Asks the API the page asks (/api/student) which morning run the student rides: the bus (assetUniqueId), the
+        pickup stop and its time. Returns {"bus","lat","lon","time","run"} or None; never stops the run. The log gets run
+        names, bus numbers and times only, never names, addresses or coordinates."""
         # The site's own page sends these client headers on every call (seen 2026-12-16). Tested with dummy
         # credentials from outside: this API answers HTTP 417 to any call without a Referer header (Origin alone does
         # not help, the client headers are not required), and a normal 401/200 once a Referer is there. The version
@@ -274,27 +260,43 @@ data:
                 data = json.load(resp)
         except urllib.error.HTTPError as e:  # the server's own words say what it wants; never the request
             log("student call failed: HTTP", e.code, e.read()[:300].decode("utf-8", "replace"))
-            return
+            return None
         except Exception as e:
             log("student call failed:", type(e).__name__)
-            return
-        log("student call shape:", json.dumps(shape(data))[:9000])
-
-
-    def mine(vehicles):
+            return None
+        found = {}
+        for student in data if isinstance(data, list) else []:
+            for run in student.get("runInfo") or []:
+                pick = next((x for x in run.get("stopsInfo") or []
+                             if x.get("actionType") == "Pickup" and x.get("stopLat") is not None and x.get("stopLong") is not None), None)
+                bus = str(run.get("assetUniqueId") or run.get("activeVehicle") or "")
+                when = str((pick or {}).get("stopTime") or "")[11:16]  # "1900-01-01T08:11:31" -> "08:11"
+                if pick and bus and when and when < "12:00":  # a morning pickup
+                    found[(when, bus, round(pick["stopLat"], 5), round(pick["stopLong"], 5))] = (run.get("runName") or "", pick)
+        log(f"student call: {len(data) if isinstance(data, list) else 0} student(s), morning run(s): "
+            + (", ".join(f"{name!r} bus {k[1]} pickup {k[0]}" for k, (name, _) in sorted(found.items())) or "none"))
+        if not found:
+            return None
+        if len(found) > 1:
+            log("student call: more than one distinct morning stop, using the earliest")
+        when, bus, lat, lon = min(found)
+        name, pick = found[(when, bus, lat, lon)]
+        return {"bus": bus, "lat": pick["stopLat"], "lon": pick["stopLong"], "time": when, "run": name}
+    def mine(vehicles, bus_id, stop):
         """The student's bus, as one small message, or None while it has not been heard from."""
-        v = vehicles.get(BUS_ID) if BUS_ID else None
+        v = vehicles.get(bus_id) if bus_id else None
         if not v:
             return None
-        out = dict(v, bus=BUS_ID)
-        if STOP_LAT and STOP_LON:
-            out["distance_m"] = round(distance_m(v["lat"], v["lon"], float(STOP_LAT), float(STOP_LON)))
+        out = dict(v, bus=bus_id)
+        if stop:
+            out["distance_m"] = round(distance_m(v["lat"], v["lon"], stop[0], stop[1]))
         return out
-
-
     def listen(token):
         from websocket import WebSocketBadStatusException, WebSocketTimeoutException, create_connection  # websocket-client, pip-installed into /tmp
-        describe_student(token)
+        chosen = choose_run(token)
+        bus_id = BUS_ID or (chosen or {}).get("bus", "")
+        stop = ((float(STOP_LAT), float(STOP_LON)) if STOP_LAT and STOP_LON
+                else ((chosen["lat"], chosen["lon"]) if chosen else None))
         neg, cookies = negotiate(token)
         log("negotiate: transports", [t.get("transport") for t in neg.get("availableTransports", [])],
             "fields", sorted(neg), "cookies", len(cookies))
@@ -310,17 +312,19 @@ data:
             body = (e.resp_body or b"")[:150]
             raise Stop(f"hub websocket refused: HTTP {e.status_code} {body.decode('utf-8', 'replace')}".strip())
         ws.send(json.dumps({"protocol": "json", "version": 1}) + RS)
-        log("hub: connected, listening for", LISTEN_SECONDS, "seconds; bus", BUS_ID or "(not chosen yet)")
+        log("hub: connected, listening for", LISTEN_SECONDS, "seconds; bus", bus_id or "(not chosen)", "; stop", "known" if stop else "unknown")
         end, last_ping, last_flush, seen = time.time() + LISTEN_SECONDS, 0.0, 0.0, 0
         vehicles, buf, shown = {}, "", 0
-        mqtt_publish(discovery() + [status(True, "listening")])
+        stop_msg = [(f"{TOPIC}/stop", json.dumps({"lat": stop[0], "lon": stop[1], "bus": bus_id,
+                                                  "run": (chosen or {}).get("run", ""), "time": (chosen or {}).get("time", "")}), True)] if stop else []
+        mqtt_publish(discovery() + stop_msg + [status(True, "listening")])
         while time.time() < end:
             if time.time() - last_ping > 15:
                 ws.send(json.dumps({"type": 6}) + RS)
                 last_ping = time.time()
             if time.time() - last_flush >= FLUSH_SECONDS and vehicles:
                 out = [(f"{TOPIC}/vehicles", json.dumps({"time": int(time.time()), "vehicles": vehicles}), True)]
-                me = mine(vehicles)
+                me = mine(vehicles, bus_id, stop)
                 if me:
                     out.append((f"{TOPIC}/mine", json.dumps(me), True))
                 mqtt_publish(out + [status(True, "listening")])
