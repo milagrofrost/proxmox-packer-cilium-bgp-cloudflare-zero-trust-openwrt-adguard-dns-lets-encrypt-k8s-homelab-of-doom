@@ -1,9 +1,53 @@
-# MySchoolBucks. For now this holds only the one-time sign-in code that mailwatch
-# (mailwatch.yaml) copies out of the MySchoolBucks "Multifactor Authentication" email into the
-# Secret "msb-otp", key "code". The Secret exists for about 20 minutes after each email and is then
-# deleted, so a missing Secret means no current code. Read it with:
-#   kubectl -n msb get secret msb-otp -o jsonpath='{.data.code}' | base64 -d
-# or mount it / read it from the pod that needs it (the pod must tolerate it being absent).
+# MySchoolBucks. Two things live here:
+#
+# 1. The one-time sign-in code that mailwatch (mailwatch.yaml) copies out of the MySchoolBucks
+#    "Multifactor Authentication" email into the Secret "msb-otp", key "code". The Secret exists for
+#    about 20 minutes after each email and is then deleted, so a missing Secret means no current code:
+#      kubectl -n msb get secret msb-otp -o jsonpath='{.data.code}' | base64 -d
+#
+# 2. msb-sync, a CronJob that signs in with a real Chromium, chooses "email me a code", waits for
+#    msb-otp, and publishes each student's balance and recent purchases to MQTT (Mosquitto), all
+#    retained. It only reads. It does nothing to get past the site's captcha; if the site refuses a
+#    sign-in the run stops and says so, and the next scheduled run tries again (never in a loop).
+#    It runs hourly from 10:00 to 17:00 on weekdays (school time).
+#    Run it now:   kubectl -n msb create job --from=cronjob/msb-sync msb-sync-now
+#    Its log:      kubectl -n msb logs job/msb-sync-now
+#    The login is the Secret myschoolbucks-login (keys username and password), created by hand and
+#    never committed:
+#      kubectl -n msb create secret generic myschoolbucks-login "--from-literal=username=<user>" "--from-literal=password=<password>"
+#    The page layout was read from a browser capture, so a site redesign shows up as a sync problem.
+#
+#    MQTT topics:
+#      msb/student/<name>/state   one per student, e.g. msb/student/jane_doe/state:
+#                                 {"name", "balance", "purchase_count", "last_purchase": {"time", "item", "amount", ...}}
+#      msb/status                 {"ok": true|false, "detail": "...", "time": ...}
+#      msb/balances, msb/purchases  everything in one message each
+#    Home Assistant: its MQTT integration creates the sensors by itself (discovery topics under
+#    homeassistant/). Per student: "Lunch balance" (USD) and "Last purchase" (a timestamp, with the
+#    item, amount and payment as attributes). Plus "MySchoolBucks sync" with "Sync problem" and
+#    "Last successful sync". Example alerts (entity names follow the student's name):
+#
+#      automation:
+#      - alias: School lunch balance low
+#        trigger:
+#        - {platform: numeric_state, entity_id: sensor.jane_doe_school_lunch_lunch_balance, below: 10}
+#        action:
+#        - {service: notify.notify, data: {message: "Jane's lunch balance is ${{ states('sensor.jane_doe_school_lunch_lunch_balance') }}"}}
+#      - alias: School lunch purchase
+#        trigger:
+#        - {platform: state, entity_id: sensor.jane_doe_school_lunch_last_purchase}
+#        condition: "{{ trigger.from_state.state not in ['unknown', 'unavailable'] }}"
+#        action:
+#        - service: notify.notify
+#          data: {message: "Jane bought {{ trigger.to_state.attributes.item }} for {{ trigger.to_state.attributes.amount }}"}
+#      - alias: MySchoolBucks sync broken
+#        trigger:
+#        - {platform: state, entity_id: binary_sensor.myschoolbucks_sync_sync_problem, to: "on", for: "03:00:00"}
+#        action:
+#        - {service: notify.notify, data: {message: "MySchoolBucks sync has been failing for 3 hours"}}
+#
+#    Check the real entity ids in Home Assistant (Settings, Devices) before pasting. A purchase shows up
+#    in the next hourly run, not at once. Amounts are as the site shows them (some lines are $0.00 or negative), so check a real one before using the amount.
 #
 # Any app that uses the code belongs in this file, in this namespace.
 apiVersion: v1
@@ -12,7 +56,7 @@ metadata:
   name: msb
   labels: {app: msb}
   annotations:
-    catalog.frostbit.in/purpose: MySchoolBucks helpers. Holds the current one-time sign-in code
+    catalog.frostbit.in/purpose: MySchoolBucks helpers. Holds the current one-time sign-in code and publishes meal balances to MQTT
 ---
 # What mailwatch may do here: nothing but its own Secret. (Creating cannot be limited by name;
 # reading, replacing and deleting can, and are.)
@@ -29,3 +73,451 @@ metadata: {name: mailwatch-otp, namespace: msb}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mailwatch-otp}
 subjects:
 - {kind: ServiceAccount, name: mailwatch, namespace: mailwatch}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: msb, labels: {app: msb-sync}}
+data:
+  msb_sync.py: |
+    """Signs in to MySchoolBucks in a real browser, reads the balances and recent purchases, and
+    publishes them to MQTT. It runs as a CronJob and exits when it is done.
+
+    The sign-in is done the way a person does it: fill in the form, choose "email me a code", and wait
+    for mailwatch to put the code in the Secret msb-otp. Nothing here tries to hide that it is a script
+    or to get past the captcha. If the site refuses the sign-in, the run stops, says so on
+    msb/status and tries again at the next run. It never retries in a loop.
+
+    Topics (all retained):
+      msb/status                 {"ok": true|false, "detail": "...", "time": 1700000000}
+      msb/student/<slug>/state   one per student: {"name", "balance", "time", "purchase_count",
+                                 "last_purchase": {"time" (ISO), "item", "amount", ...} or null}
+      msb/balances, msb/purchases  everything at once, for anything that wants the whole list
+      homeassistant/<kind>/msb_.../config   Home Assistant MQTT discovery, so the sensors appear by themselves
+    <slug> is the student's name in lower case with letters and digits only, so it does not move when the
+    site reorders the list. The username, password and code are never logged or published."""
+    import base64
+    import json
+    import os
+    import re
+    import socket
+    import ssl
+    import struct
+    import sys
+    import time
+    import unicodedata
+    import urllib.error
+    import urllib.request
+    from datetime import datetime, timezone
+    from html import unescape
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    BASE = "https://www.myschoolbucks.com"
+    USER = os.environ.get("MSB_USERNAME", "")
+    PASSWORD = os.environ.get("MSB_PASSWORD", "")
+    MQTT_HOST = os.environ.get("MQTT_HOST", "service.mosquito.svc.cluster.local")
+    MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+    MQTT_USER = os.environ.get("MQTT_USER", "")
+    MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
+    TOPIC = os.environ.get("TOPIC_PREFIX", "msb")
+    DISCOVERY = os.environ.get("HA_DISCOVERY_PREFIX", "homeassistant")  # empty turns discovery off
+    TIMEZONE = os.environ.get("TZ", "America/New_York")
+    OTP_WAIT_SECONDS = int(os.environ.get("OTP_WAIT_SECONDS", "240"))
+    PURCHASES_PER_STUDENT = int(os.environ.get("PURCHASES_PER_STUDENT", "15"))
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    NAMESPACE = "msb"
+
+
+    def log(*args):
+        print(*args, flush=True)
+
+
+    class Stop(Exception):
+        """A run that cannot go on. The message is published as the status, so keep it free of secrets."""
+
+
+    # ---------------------------------------------------------------- reading the pages
+
+    def text(fragment):
+        return re.sub(r"\s+", " ", unescape(re.sub(r"(?s)<[^>]+>", " ", fragment))).strip()
+
+
+    def money(s):
+        """'$2.30' -> 2.3, '-$1.50' -> -1.5, None if there is no amount."""
+        m = re.search(r"(-?)\s*\$\s*(-?)([\d,]+\.\d\d)", s or "")
+        if not m:
+            return None
+        value = float(m.group(3).replace(",", ""))
+        return -value if (m.group(1) or m.group(2)) else value
+
+
+    def parse_balances(html):
+        """The Meal Accounts page: one row per student with a link carrying the household key."""
+        students = []
+        for chunk in re.split(r'(?=<div class="list-row)', html)[1:]:
+            name = re.search(r'aria-label="([^"]+)"', chunk)
+            key = re.search(r"householdKey=([A-Za-z0-9]+)", chunk)
+            bal = re.search(r"Balance</span>\s*([^<]*)<", chunk)
+            if name and key and bal and money(bal.group(1)) is not None:
+                students.append({"name": unescape(name.group(1)), "key": key.group(1), "balance": money(bal.group(1))})
+        return students
+
+
+    def parse_purchases(html):
+        """The purchase history fragment: one 'purchase-row' per line, newest first."""
+        wanted = {"date": "date-value", "account": "account-value", "item": "item-value",
+                  "serving": "serving-period-value", "payment": "payment-type-value", "amount": "amount-value"}
+        rows = []
+        for chunk in re.split(r'(?=<div class="row[^"]*purchase-row)', html)[1:]:
+            row = {}
+            for field, css in wanted.items():
+                m = re.search(r'class="' + css + r'[^"]*">(.*?)</div>\s*(?=<div class="|$)', chunk, re.S)
+                cell = re.findall(r'<span class="colNormal[^"]*">(.*?)</span>', m.group(1), re.S) if m else []
+                row[field] = text(cell[0]) if cell else ""
+            row["amount"] = money(row["amount"])
+            student = re.search(r'data-student="([^"]*)"', chunk)
+            row["student"] = unescape(student.group(1)) if student else ""
+            rows.append(row)
+        return rows
+
+
+    # ---------------------------------------------------------------- the one-time code
+
+    def k8s(method, path):
+        with open(f"{SA}/token") as f:
+            token = f.read()
+        req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
+                                     headers={"Authorization": f"Bearer {token}"})
+        ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+        with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+            return json.load(resp)
+
+
+    def current_code():
+        """The code in msb-otp, or None. The Secret is absent when there is no live code."""
+        try:
+            data = k8s("GET", f"/api/v1/namespaces/{NAMESPACE}/secrets/msb-otp")["data"]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        return base64.b64decode(data.get("code", "")).decode().strip() or None
+
+
+    def wait_for_new_code(before, seconds):
+        """A code that is not the one that was there before we asked for ours."""
+        end = time.time() + seconds
+        while time.time() < end:
+            code = current_code()
+            if code and code != before:
+                return code
+            time.sleep(3)
+        raise Stop("no new code arrived in time")
+
+
+    # ---------------------------------------------------------------- MQTT (just enough to publish)
+
+    def _varint(n):
+        out = bytearray()
+        while True:
+            byte, n = n % 128, n // 128
+            out.append(byte | (128 if n else 0))
+            if not n:
+                return bytes(out)
+
+
+    def _utf(s):
+        data = s.encode()
+        return struct.pack(">H", len(data)) + data
+
+
+    def _read(sock, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("broker closed the connection")
+            buf += chunk
+        return buf
+
+
+    def mqtt_publish(messages):
+        """messages: list of (topic, payload text, retain). QoS 1: waits for the broker's ack."""
+        with socket.create_connection((MQTT_HOST, MQTT_PORT), timeout=20) as sock:
+            flags = 0x02
+            vh = _utf("MQTT") + bytes([4])
+            if MQTT_USER:
+                flags |= 0x80 | (0x40 if MQTT_PASSWORD else 0)
+            vh += bytes([flags]) + struct.pack(">H", 30) + _utf(f"msb-sync-{os.getpid()}-{int(time.time())}")
+            if MQTT_USER:
+                vh += _utf(MQTT_USER) + (_utf(MQTT_PASSWORD) if MQTT_PASSWORD else b"")
+            sock.sendall(b"\x10" + _varint(len(vh)) + vh)
+            ack = _read(sock, 4)
+            if ack[0] != 0x20 or ack[3] != 0:
+                raise ConnectionError(f"broker refused the connection (code {ack[3]})")
+            for n, (topic, payload, retain) in enumerate(messages, 1):
+                data = _utf(topic) + struct.pack(">H", n) + payload.encode()
+                sock.sendall(bytes([0x32 | (1 if retain else 0)]) + _varint(len(data)) + data)
+                ack = _read(sock, 4)
+                if ack[0] != 0x40 or struct.unpack(">H", ack[2:4])[0] != n:
+                    raise ConnectionError("broker did not acknowledge the message")
+            sock.sendall(b"\xe0\x00")
+
+
+    def status(ok, detail=""):
+        return (f"{TOPIC}/status", json.dumps({"ok": ok, "detail": detail, "time": int(time.time())}), True)
+
+
+    # ---------------------------------------------------------------- what Home Assistant gets
+
+    def slugs(names):
+        """name -> stable topic part. Lower case letters and digits; a repeat gets _2, _3."""
+        out, used = {}, set()
+        for name in names:
+            plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+            base = re.sub(r"[^a-z0-9]+", "_", plain.lower()).strip("_") or "student"
+            slug, n = base, 1
+            while slug in used:
+                n += 1
+                slug = f"{base}_{n}"
+            used.add(slug)
+            out[name] = slug
+        return out
+
+
+    def iso_time(stamp):
+        """'12/11/2026 11:46 AM' (school time) -> '2026-12-11T11:46:00-05:00', or None."""
+        try:
+            when = datetime.strptime(stamp.strip(), "%m/%d/%Y %I:%M %p")
+        except (ValueError, AttributeError):
+            return None
+        try:
+            return when.replace(tzinfo=ZoneInfo(TIMEZONE)).isoformat()
+        except ZoneInfoNotFoundError:  # no tz database in the image: keep the site's own text
+            return None
+
+
+    def student_state(student, now):
+        rows = student["purchases"]
+        last = None
+        if rows:
+            r = rows[0]  # the site lists newest first
+            last = {"time": iso_time(r["date"]) or r["date"], "item": r["item"], "amount": r["amount"],
+                    "account": r["account"], "serving": r["serving"], "payment": r["payment"]}
+        return {"name": student["name"], "balance": student["balance"], "time": now,
+                "purchase_count": len(rows), "last_purchase": last}
+
+
+    def discovery(students_by_slug):
+        """Home Assistant MQTT discovery: one device per student, plus the sync's own health."""
+        if not DISCOVERY:
+            return []
+        out = []
+        for slug, student in students_by_slug.items():
+            topic = f"{TOPIC}/student/{slug}/state"
+            device = {"identifiers": [f"msb_{slug}"], "name": f"{student['name']} school lunch",
+                      "manufacturer": "MySchoolBucks"}
+            out.append((f"{DISCOVERY}/sensor/msb_{slug}/balance/config", json.dumps({
+                "name": "Lunch balance", "unique_id": f"msb_{slug}_balance", "device": device,
+                "state_topic": topic, "value_template": "{{ value_json.balance }}",
+                "unit_of_measurement": "USD", "device_class": "monetary", "state_class": "total"}), True))
+            out.append((f"{DISCOVERY}/sensor/msb_{slug}/last_purchase/config", json.dumps({
+                "name": "Last purchase", "unique_id": f"msb_{slug}_last_purchase", "device": device,
+                "state_topic": topic, "device_class": "timestamp",
+                "value_template": "{{ value_json.last_purchase.time if value_json.last_purchase else none }}",
+                "json_attributes_topic": topic,
+                "json_attributes_template": "{{ (value_json.last_purchase or {}) | tojson }}"}), True))
+        sync = {"identifiers": ["msb_sync"], "name": "MySchoolBucks sync", "manufacturer": "MySchoolBucks"}
+        out.append((f"{DISCOVERY}/binary_sensor/msb_sync/problem/config", json.dumps({
+            "name": "Sync problem", "unique_id": "msb_sync_problem", "device": sync,
+            "state_topic": f"{TOPIC}/status", "device_class": "problem",
+            "value_template": "{{ 'OFF' if value_json.ok else 'ON' }}",
+            "json_attributes_topic": f"{TOPIC}/status"}), True))
+        out.append((f"{DISCOVERY}/sensor/msb_sync/last_sync/config", json.dumps({
+            "name": "Last successful sync", "unique_id": "msb_sync_last_sync", "device": sync,
+            "state_topic": f"{TOPIC}/balances", "device_class": "timestamp",
+            "value_template": "{{ value_json.time | int | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false) }}"}), True))
+        return out
+
+
+    def messages_for(students, now):
+        by_slug = {slug: next(s for s in students if s["name"] == name)
+                   for name, slug in slugs([s["name"] for s in students]).items()}
+        out = discovery(by_slug)
+        for slug, s in by_slug.items():
+            out.append((f"{TOPIC}/student/{slug}/state", json.dumps(student_state(s, now)), True))
+        out += [
+            (f"{TOPIC}/balances", json.dumps({"time": now, "students": [
+                {"name": s["name"], "balance": s["balance"]} for s in students]}), True),
+            (f"{TOPIC}/purchases", json.dumps({"time": now, "students": [
+                {"name": s["name"], "purchases": s["purchases"]} for s in students]}), True),
+            status(True),
+        ]
+        return out
+
+
+    # ---------------------------------------------------------------- the browser
+
+    def sign_in(page):
+        """Returns once a signed-in MySchoolBucks page is showing."""
+        page.goto(BASE + "/ver2/user/getuseraccount", wait_until="domcontentloaded")
+        page.wait_for_selector("#username, #msbSessionToken", state="attached", timeout=45000)
+        if page.query_selector("#msbSessionToken"):
+            return
+        log("sign-in: entering the credentials")
+        page.fill("#username", USER)
+        page.fill("#password", PASSWORD)
+        page.click("#login")
+
+        # Next is either the choice of how to get a code, the code box itself, or the site again.
+        page.wait_for_selector("#email.mfaSelection, #otpCode, #msbSessionToken, #input-error, .alert-error",
+                               state="attached", timeout=60000)
+        if page.query_selector("#email.mfaSelection"):
+            before = current_code()
+            log("sign-in: asking for a code by email")
+            page.click("#email.mfaSelection")
+            page.wait_for_selector("#otpCode", state="attached", timeout=30000)
+            code = wait_for_new_code(before, OTP_WAIT_SECONDS)
+            log("sign-in: got a code")
+            page.fill("#otpCode", code)
+            page.click("#verifyButton")
+        elif page.query_selector("#otpCode"):
+            raise Stop("the site asked for a code without offering email")
+        page.wait_for_selector("#msbSessionToken", state="attached", timeout=60000)
+
+
+    def fetch_fragment(page, path, params):
+        """POSTs the way the site's own scripts do: with the session token it put on the page."""
+        return page.evaluate(
+            """async ([url, token]) => {
+                const r = await fetch(url, {method: 'POST', credentials: 'same-origin',
+                  headers: {'sessiontoken': token, 'x-requested-with': 'XMLHttpRequest'}});
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return await r.text();
+            }""",
+            [BASE + path + "?" + params, page.input_value("#msbSessionToken")])
+
+
+    def collect(page):
+        page.goto(BASE + "/ver2/studentaccounts/listbalances", wait_until="domcontentloaded")
+        page.wait_for_selector("#msbSessionToken", state="attached", timeout=45000)
+        students = parse_balances(page.content())
+        if not students:
+            raise Stop("signed in, but found no students on the balances page")
+        out = []
+        for s in students:
+            rows = parse_purchases(fetch_fragment(
+                page, "/ver2/purchases/getstudentpurchasehistory", f"householdKey={s['key']}&view=all"))
+            out.append({"name": s["name"], "balance": s["balance"], "purchases": rows[:PURCHASES_PER_STUDENT]})
+        return out
+
+
+    def run():
+        from playwright.sync_api import sync_playwright  # only here, so the parsers can be tested without it
+        with sync_playwright() as p:
+            # A real, headed Chromium (the pod runs it under a virtual display), with a fresh profile.
+            browser = p.chromium.launch(headless=False)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US",
+                                              timezone_id=os.environ.get("TZ", "America/New_York"))
+                page = context.new_page()
+                sign_in(page)
+                return collect(page)
+            finally:
+                browser.close()
+
+
+    def main():
+        if not USER or not PASSWORD:
+            log("no login (secret msb-login with keys username and password), nothing to do")
+            return 0
+        try:
+            students = run()
+        except Stop as e:
+            detail = str(e)
+        except Exception as e:  # a page changed, a timeout: the type is enough, never the page
+            detail = f"failed at {type(e).__name__}"
+        else:
+            mqtt_publish(messages_for(students, int(time.time())))
+            log(f"published balances and purchases for {len(students)} student(s)")
+            return 0
+        log("run failed:", detail)
+        try:
+            mqtt_publish([status(False, detail)])
+        except Exception as e:
+            log("status publish failed:", type(e).__name__)
+        return 1
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: msb-sync, namespace: msb}
+---
+# All msb-sync may do with the cluster: read the one-time code.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: msb-sync, namespace: msb}
+rules:
+- {apiGroups: [""], resources: [secrets], resourceNames: [msb-otp], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: msb-sync, namespace: msb}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: msb-sync}
+subjects:
+- {kind: ServiceAccount, name: msb-sync, namespace: msb}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: msb-sync, namespace: msb, labels: {app: msb-sync}}
+spec:
+  # Hourly from 10:00 to 17:00, Monday to Friday. Each run is a full sign-in with an emailed code,
+  # so don't go much faster. Run it now with the command at the top of this file.
+  schedule: "0 10-17 * * 1-5"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # One try per run: a failed sign-in is never repeated in a loop.
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata: {labels: {app: msb-sync}}
+        spec:
+          serviceAccountName: msb-sync
+          restartPolicy: Never
+          # pwuser (1000) is the user the Playwright image is built for.
+          securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+          containers:
+          - name: msb-sync
+            image: mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
+            # A headed Chromium needs a display; Xvfb is a virtual one.
+            command: [xvfb-run, -a, python, -B, -u, /code/msb_sync.py]
+            env:
+            - {name: TZ, value: America/New_York}
+            - {name: HOME, value: /tmp}
+            - {name: MQTT_HOST, value: service.mosquito.svc.cluster.local}
+            - {name: TOPIC_PREFIX, value: msb}
+            - name: MSB_USERNAME
+              valueFrom: {secretKeyRef: {name: myschoolbucks-login, key: username, optional: true}}
+            - name: MSB_PASSWORD
+              valueFrom: {secretKeyRef: {name: myschoolbucks-login, key: password, optional: true}}
+            - name: MQTT_USER
+              valueFrom: {secretKeyRef: {name: mqtt, key: user, optional: true}}
+            - name: MQTT_PASSWORD
+              valueFrom: {secretKeyRef: {name: mqtt, key: password, optional: true}}
+            securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+            resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
+            volumeMounts:
+            - {name: code, mountPath: /code, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+          volumes:
+          - {name: code, configMap: {name: code}}
+          - {name: tmp, emptyDir: {}}
+          - {name: shm, emptyDir: {medium: Memory, sizeLimit: 512Mi}}
