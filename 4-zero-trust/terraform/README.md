@@ -34,6 +34,23 @@ A daily [access check](../access-check/README.md) tests every published hostname
 reports any that don't ask for a sign-in. A [config check](../access-config-check/README.md) compares who
 may sign in with this code, reading the group and policy from Cloudflare.
 
+## With Semaphore (optional)
+
+Same idea as the [Proxmox Terraform](../../semaphore/README.md) templates: one to apply, one to watch.
+
+1. **Check the state first.** The `-backend-config=path=` in `TF_CLI_ARGS_init` must point at the real
+   state file on the Semaphore machine (here `/var/lib/semaphore/tfstate/cloudflare.tfstate`). An empty
+   one makes the first plan try to create everything again.
+2. **Apply template:** type Terraform, path `4-zero-trust/terraform`, a `default` workspace inventory,
+   and a variable group with the `TF_VAR_*` values and `TF_CLI_ARGS_init`, but **not**
+   `TF_CLI_ARGS_plan=-detailed-exitcode`. With it, a plan that finds changes exits non-zero and the run
+   fails before you can confirm. Read the plan, then confirm.
+3. **Drift template:** the same path, with the variable group that does have `-detailed-exitcode`, scheduled
+   nightly with **plan** on. A non-empty plan fails the run, which sends the alert.
+4. Refresh [settings.json](../../semaphore/settings.json) afterwards, as the Semaphore README says.
+
+Apply from one place only. The state is a single file, so applying from a laptop as well splits it.
+
 ## Good to know
 
 - **The state file is the only record of what Terraform made.** It is a local `terraform.tfstate` here
