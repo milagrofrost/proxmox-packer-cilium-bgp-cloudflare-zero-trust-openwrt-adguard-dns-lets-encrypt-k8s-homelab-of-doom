@@ -21,7 +21,9 @@ Renovate opens a pull request, a person merges it, Argo CD applies it.
   and `plex`, which wait for **Sync**. Back up apps with databases before
   pressing it. The list is in `apps/apps.yaml`. Changes made by hand are not reverted.
 - **Cluster parts stay manual:** Cilium, Gateway API, address pools and everything in `3-k8s-setup`.
-- The web page is on the home network only. Don't add a `TunnelBinding`.
+- The web page is on the internet as `argocd.frostbit.in` (`install/external.yaml`), behind the Cloudflare
+  Access sign-in, and on the home network by its own address. Argo CD's own `admin` login is a second
+  lock. The `argocd` command line won't get through Access; use `--port-forward` or the home address.
 
 Single sign-on (`dex`) and notifications are switched off to save memory.
 

@@ -4,6 +4,7 @@ kind: Kustomization
 namespace: argocd
 resources:
 - namespace.yaml
+- external.yaml
 - https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.6/manifests/install.yaml
 images:
 - name: quay.io/argoproj/argocd
@@ -19,7 +20,7 @@ replicas:
 - name: argocd-notifications-controller
   count: 0
 patches:
-# The web page, on the home network only. No TunnelBinding, so it isn't on the internet.
+# The web page: on the home network by its own address, and on the internet through external.yaml.
 - patch: |
     apiVersion: v1
     kind: Service
@@ -29,3 +30,18 @@ patches:
         service-type: internal
     spec:
       type: LoadBalancer
+# The tunnel and the Gateway speak plain HTTP to the server, which otherwise redirects to HTTPS in a loop.
+- patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: argocd-cmd-params-cm
+    data:
+      server.insecure: "true"
+- patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: argocd-cm
+    data:
+      url: https://argocd.frostbit.in
