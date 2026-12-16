@@ -13,7 +13,7 @@
 #   FEED      (seen in the site's own websocket 2026-12-16) no subscribe call is needed: the hub pushes every bus in the
 #             district as {"target":"NewLocation","arguments":[{assetUniqueId (the bus number), latitude, longitude, heading,
 #             speed, logTime, ...}]}, each fix twice. Which bus is the student's is NOT in the feed: set BUS_ID (and STOP_LAT/STOP_LON)
-#             on the CronJob once known. bus/vehicles = all buses (every 30 s), bus/mine = that bus + distance_m to the stop.
+#             on the CronJob once known. bus/vehicles = all buses (every 60 s), bus/mine = that bus + distance_m to the stop.
 #   OLD NOTE  (v1, before the above) the message names and fields the hub sends, and whether the client must "subscribe" first. That is why
 #             v1 only listens and logs every frame (type, target, first 1500 chars of the arguments) and publishes the
 #             last few to MQTT. Run it once while the bus is moving, read the log, then v2 gets real sensors.
@@ -51,6 +51,7 @@ data:
     import json
     import math
     import os
+    import re
     import secrets
     import socket
     import struct
@@ -75,7 +76,7 @@ data:
     BUS_ID = os.environ.get("BUS_ID", "")  # the student's bus: its assetUniqueId in the feed (the number on the bus), empty = just collect
     STOP_LAT = os.environ.get("STOP_LAT", "")  # the stop, for distance_m on bus/mine (optional)
     STOP_LON = os.environ.get("STOP_LON", "")
-    FLUSH_SECONDS = int(os.environ.get("FLUSH_SECONDS", "30"))
+    FLUSH_SECONDS = int(os.environ.get("FLUSH_SECONDS", "60"))
 
 
     def log(*args):
@@ -240,6 +241,35 @@ data:
         return answer, cookies
 
 
+    KEEP_TEXT = re.compile(r"(id|guid|run|asset|vehicle|direction|type|time|lat|lon|lng)", re.I)
+
+
+    def shape(v, key=""):
+        """A privacy-safe picture of a JSON answer for the log: numbers, booleans and ids stay; every other text
+        (names, addresses) becomes <str>; long lists are cut to 3 items. For learning the format, not for keeping."""
+        if isinstance(v, dict):
+            return {k: shape(x, k) for k, x in v.items()}
+        if isinstance(v, list):
+            out = [shape(x, key) for x in v[:3]]
+            return out + [f"+{len(v) - 3} more"] if len(v) > 3 else out
+        if isinstance(v, str):
+            return v if KEEP_TEXT.search(key) and len(v) <= 40 else "<str>"
+        return v
+
+
+    def describe_student(token):
+        """v1 discovery: ask the API the page asks (/api/student) and log its shape, so the student's run, stop and bus
+        can be found. Never stops the run if it fails."""
+        req = urllib.request.Request(f"{API}/api/student", headers={"Authorization": f"Bearer {token}", "x-tenant-id": TENANT})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.load(resp)
+        except Exception as e:
+            log("student call failed:", type(e).__name__, getattr(e, "code", ""))
+            return
+        log("student call shape:", json.dumps(shape(data))[:9000])
+
+
     def mine(vehicles):
         """The student's bus, as one small message, or None while it has not been heard from."""
         v = vehicles.get(BUS_ID) if BUS_ID else None
@@ -253,6 +283,7 @@ data:
 
     def listen(token):
         from websocket import WebSocketBadStatusException, WebSocketTimeoutException, create_connection  # websocket-client, pip-installed into /tmp
+        describe_student(token)
         neg, cookies = negotiate(token)
         log("negotiate: transports", [t.get("transport") for t in neg.get("availableTransports", [])],
             "fields", sorted(neg), "cookies", len(cookies))
