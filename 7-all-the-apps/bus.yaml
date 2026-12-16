@@ -77,6 +77,7 @@ data:
     STOP_LAT = os.environ.get("STOP_LAT", "")  # the stop, for distance_m on bus/mine (optional)
     STOP_LON = os.environ.get("STOP_LON", "")
     FLUSH_SECONDS = int(os.environ.get("FLUSH_SECONDS", "60"))
+    CLIENT_VERSION = os.environ.get("CLIENT_VERSION", "2026.4.10+5d9368")  # what the site's own page sends as x-client-version
 
 
     def log(*args):
@@ -260,12 +261,20 @@ data:
     def describe_student(token):
         """v1 discovery: ask the API the page asks (/api/student) and log its shape, so the student's run, stop and bus
         can be found. Never stops the run if it fails."""
-        req = urllib.request.Request(f"{API}/api/student", headers={"Authorization": f"Bearer {token}", "x-tenant-id": TENANT})
+        # The site's own page sends these client headers on every call (seen 2026-12-16); without them the API
+        # answered HTTP 417. The version is the one that page had, the server accepts older clients.
+        headers = {"Authorization": f"Bearer {token}", "x-tenant-id": TENANT, "x-device-type": "browser",
+                   "x-client-language": "en", "x-client-version": CLIENT_VERSION, "Accept": "application/json",
+                   "User-Agent": "homeass-bus-sync/1.0"}
+        req = urllib.request.Request(f"{API}/api/student", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
                 data = json.load(resp)
+        except urllib.error.HTTPError as e:  # the server's own words say what it wants; never the request
+            log("student call failed: HTTP", e.code, e.read()[:300].decode("utf-8", "replace"))
+            return
         except Exception as e:
-            log("student call failed:", type(e).__name__, getattr(e, "code", ""))
+            log("student call failed:", type(e).__name__)
             return
         log("student call shape:", json.dumps(shape(data))[:9000])
 
