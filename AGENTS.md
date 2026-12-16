@@ -54,8 +54,8 @@ It is **public**.
   `default`. Real secrets are created by hand and never committed.
 - LoadBalancer addresses come from the Cilium pool in `3-k8s-setup/files/lb-pool.yaml`.
 - An app whose code lives elsewhere gets a short folder with a link, such as `screenhub/`
-  ([milagrofrost/screen-hub](https://github.com/milagrofrost/screen-hub), applied with
-  `kubectl apply -k` because it packages its code).
+  ([milagrofrost/screen-hub](https://github.com/milagrofrost/screen-hub), which packages its code,
+  so it has its own Application in `argocd/apps/screenhub.yaml` instead of a file here).
 
 ## Publishing to the internet
 
