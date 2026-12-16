@@ -10,7 +10,11 @@
 #   live bus  SignalR hub  https://myridek12.tylerapi.com/livevehiclehub?x-tenant-id=<district id>
 #             (district = Greater Clark County Schools, id 048e3e60-25c9-43d4-9885-223cb07d38e9). The page lists the
 #             student on run "2715 UES PM" with pickup/dropoff times.
-#   UNKNOWN   the message names and fields the hub sends, and whether the client must "subscribe" first. That is why
+#   FEED      (seen in the site's own websocket 2026-12-16) no subscribe call is needed: the hub pushes every bus in the
+#             district as {"target":"NewLocation","arguments":[{assetUniqueId (the bus number), latitude, longitude, heading,
+#             speed, logTime, ...}]}, each fix twice. Which bus is the student's is NOT in the feed: set BUS_ID (and STOP_LAT/STOP_LON)
+#             on the CronJob once known. bus/vehicles = all buses (every 30 s), bus/mine = that bus + distance_m to the stop.
+#   OLD NOTE  (v1, before the above) the message names and fields the hub sends, and whether the client must "subscribe" first. That is why
 #             v1 only listens and logs every frame (type, target, first 1500 chars of the arguments) and publishes the
 #             last few to MQTT. Run it once while the bus is moving, read the log, then v2 gets real sensors.
 #
@@ -45,6 +49,7 @@ data:
     import base64
     import hashlib
     import json
+    import math
     import os
     import secrets
     import socket
@@ -67,6 +72,10 @@ data:
     TOPIC = os.environ.get("TOPIC_PREFIX", "bus")
     LISTEN_SECONDS = int(os.environ.get("LISTEN_SECONDS", "2400"))
     RS = "\x1e"  # SignalR JSON record separator
+    BUS_ID = os.environ.get("BUS_ID", "")  # the student's bus: its assetUniqueId in the feed (the number on the bus), empty = just collect
+    STOP_LAT = os.environ.get("STOP_LAT", "")  # the stop, for distance_m on bus/mine (optional)
+    STOP_LON = os.environ.get("STOP_LON", "")
+    FLUSH_SECONDS = int(os.environ.get("FLUSH_SECONDS", "30"))
 
 
     def log(*args):
@@ -207,33 +216,74 @@ data:
 
     # ---------------------------------------------------------------- the hub
 
+
+    def distance_m(lat1, lon1, lat2, lon2):
+        """Straight-line metres between two points (haversine)."""
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp, dl = p2 - p1, math.radians(lon2 - lon1)
+        h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * 6371000 * math.asin(math.sqrt(h))
+
+
+    def negotiate(token):
+        """The hub's negotiate call. Returns (answer, cookies): the answer's connection id, and the cookies the server set.
+        The site's own page sends those cookies back on the websocket (a load balancer uses them to reach the same server;
+        without them the upgrade is a 404)."""
+        req = urllib.request.Request(f"{API}/livevehiclehub/negotiate?x-tenant-id={TENANT}&negotiateVersion=1", data=b"",
+                                     headers={"Authorization": f"Bearer {token}", "x-tenant-id": TENANT}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                answer = json.load(resp)
+                cookies = [c.split(";", 1)[0] for c in (resp.headers.get_all("Set-Cookie") or [])]
+        except urllib.error.HTTPError as e:
+            raise Stop(f"negotiate answered HTTP {e.code}")
+        return answer, cookies
+
+
+    def mine(vehicles):
+        """The student's bus, as one small message, or None while it has not been heard from."""
+        v = vehicles.get(BUS_ID) if BUS_ID else None
+        if not v:
+            return None
+        out = dict(v, bus=BUS_ID)
+        if STOP_LAT and STOP_LON:
+            out["distance_m"] = round(distance_m(v["lat"], v["lon"], float(STOP_LAT), float(STOP_LON)))
+        return out
+
+
     def listen(token):
         from websocket import WebSocketBadStatusException, WebSocketTimeoutException, create_connection  # websocket-client, pip-installed into /tmp
-        auth = {"Authorization": f"Bearer {token}", "x-tenant-id": TENANT}
-        neg = post_json(f"{API}/livevehiclehub/negotiate?x-tenant-id={TENANT}&negotiateVersion=1", None, auth)
-        log("negotiate: transports", [t.get("transport") for t in neg.get("availableTransports", [])])
+        neg, cookies = negotiate(token)
+        log("negotiate: transports", [t.get("transport") for t in neg.get("availableTransports", [])],
+            "fields", sorted(neg), "cookies", len(cookies))
         conn = neg.get("connectionToken") or neg.get("connectionId")
         if not conn:
             raise Stop("hub negotiate gave no connection id")
         url = (API.replace("https://", "wss://") +
                f"/livevehiclehub?x-tenant-id={TENANT}&id={conn}&access_token={token}")
+        headers = [f"x-tenant-id: {TENANT}"] + ([("Cookie: " + "; ".join(cookies))] if cookies else [])
         try:
-            # Sent the way the site's own page does it: its Origin, the token in the query (a browser cannot set
-            # headers on a websocket), plus the same headers the negotiate call accepted.
-            ws = create_connection(url, origin="https://myridek12.tylerapp.com", timeout=20,
-                                   header=[f"x-tenant-id: {TENANT}", f"Authorization: Bearer {token}"])
+            ws = create_connection(url, origin="https://myridek12.tylerapp.com", header=headers, timeout=20)
         except WebSocketBadStatusException as e:  # the status and the server's own words, never the URL (it has the token)
             body = (e.resp_body or b"")[:150]
             raise Stop(f"hub websocket refused: HTTP {e.status_code} {body.decode('utf-8', 'replace')}".strip())
         ws.send(json.dumps({"protocol": "json", "version": 1}) + RS)
-        log("hub: connected, listening for", LISTEN_SECONDS, "seconds")
-        end, last_ping, seen = time.time() + LISTEN_SECONDS, 0.0, 0
-        buf = ""
+        log("hub: connected, listening for", LISTEN_SECONDS, "seconds; bus", BUS_ID or "(not chosen yet)")
+        end, last_ping, last_flush, seen = time.time() + LISTEN_SECONDS, 0.0, 0.0, 0
+        vehicles, buf, shown = {}, "", 0
         mqtt_publish(discovery() + [status(True, "listening")])
         while time.time() < end:
             if time.time() - last_ping > 15:
                 ws.send(json.dumps({"type": 6}) + RS)
                 last_ping = time.time()
+            if time.time() - last_flush >= FLUSH_SECONDS and vehicles:
+                out = [(f"{TOPIC}/vehicles", json.dumps({"time": int(time.time()), "vehicles": vehicles}), True)]
+                me = mine(vehicles)
+                if me:
+                    out.append((f"{TOPIC}/mine", json.dumps(me), True))
+                mqtt_publish(out + [status(True, "listening")])
+                log(f"hub: {seen} message(s), {len(vehicles)} bus(es)" + (f", mine {me}" if me else ""))
+                last_flush = time.time()
             try:
                 chunk = ws.recv()
             except WebSocketTimeoutException:
@@ -259,12 +309,19 @@ data:
                     log("hub: handshake ok")
                     continue
                 seen += 1
-                text = json.dumps(msg)
-                log(f"hub frame #{seen}: type={kind} target={msg.get('target')} {text[:1500]}")
-                body = json.dumps({"time": int(time.time()), "target": msg.get("target"),
-                                   "arguments": msg.get("arguments", msg)})
-                mqtt_publish([(f"{TOPIC}/raw", body, False), (f"{TOPIC}/last", body, True)])
-        log(f"hub: window over, {seen} message(s) seen")
+                if shown < 5:  # a few raw frames in the log, for the record
+                    shown += 1
+                    log("hub frame:", json.dumps(msg)[:700])
+                if msg.get("target") != "NewLocation":
+                    continue
+                for a in msg.get("arguments", []):
+                    uid, lat, lon = str(a.get("assetUniqueId") or ""), a.get("latitude"), a.get("longitude")
+                    if uid and lat is not None and lon is not None:
+                        old = vehicles.get(uid)
+                        if not old or str(a.get("logTime") or "") >= old["time"]:  # the feed sends each fix twice
+                            vehicles[uid] = {"lat": lat, "lon": lon, "speed": a.get("speed"),
+                                             "heading": a.get("heading"), "time": str(a.get("logTime") or "")}
+        log(f"hub: window over, {seen} message(s) seen, {len(vehicles)} bus(es)")
         if seen == 0:
             log("hub: nothing was pushed. Either no bus is live, or the hub needs a subscribe call first.")
 
