@@ -680,7 +680,7 @@ spec:
   schedule: "0 2 * * *"
   timeZone: America/New_York
   concurrencyPolicy: Forbid
-  suspend: true  # until the first run has succeeded
+  suspend: false  # the first run has succeeded; set true to pause the nightly run
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
   jobTemplate:
