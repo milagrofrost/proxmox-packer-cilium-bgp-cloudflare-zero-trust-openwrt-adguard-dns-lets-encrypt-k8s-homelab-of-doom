@@ -31,6 +31,15 @@ It is **public**.
   app after it, so a rename makes it a different app.
 - Say what a new app is for in a `catalog.frostbit.in/purpose` annotation on its Namespace. The
   [catalog page](7-all-the-apps/catalog.yaml) finds the rest by itself.
+- **An app with a web interface gets a name and a tunnel, like `dir.yaml` and `homeass.yaml`.**
+  Copy the Gateway, HTTPRoute and TunnelBinding from `template/template.yaml`, so it is
+  `<app>.frostbit.in` with a certificate, behind the Cloudflare Access sign-in. Put the external-dns
+  annotation on the Gateway, not the Service, or two records fight over the name. Add the name to
+  `published:` in `.github/validate/rules.yaml`. An app that is deliberately home network only skips
+  the TunnelBinding; say why in the file.
+- A web page that runs outside the cluster (the Pi, the Proxmox host, the router) goes in the
+  [gateways chart](7-all-the-apps/gateways-with-https-backends/values.yaml) instead. That chart is
+  applied by hand with `helm upgrade`, so say so in the pull request.
 - Each app has its own namespace. Persistent data goes on the NFS server, under `/nfsshare/apps/<app>`.
 - **Pin images as `name:version@sha256:…`.** `latest` upgrades an app when its pod restarts or moves,
   and without the version tag Renovate can't offer updates.
