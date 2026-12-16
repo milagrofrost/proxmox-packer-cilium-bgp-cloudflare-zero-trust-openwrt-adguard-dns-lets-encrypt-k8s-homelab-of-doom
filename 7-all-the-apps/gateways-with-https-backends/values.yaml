@@ -31,7 +31,10 @@ gateways:
     port: 8006
     backend_protocol: https
     namespace: default
-
-
-
-
+  semaphore:
+    name: semaphore
+    endpoint: 10.10.101.210
+    port: 3000
+    backend_protocol: http
+    namespace: default
+    websocket: true
