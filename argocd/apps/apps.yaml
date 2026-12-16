@@ -49,10 +49,9 @@ spec:
         syncOptions:
         - RespectIgnoreDifferences=true
   # Merged changes apply by themselves, except for the apps listed here. These wait for Sync:
-  # their data can change in ways a revert won't undo (back up first), and gdrive is sometimes applied
-  # by hand before it's merged.
+  # their data can change in ways a revert won't undo (back up first).
   templatePatch: |
-    {{- if not (has .path.filename (list "homeass.yaml" "mybibliotheca.yaml" "mybibliotheca-db.yaml" "plex.yaml" "gdrive.yaml")) }}
+    {{- if not (has .path.filename (list "homeass.yaml" "mybibliotheca.yaml" "mybibliotheca-db.yaml" "plex.yaml")) }}
     spec:
       syncPolicy:
         automated:
