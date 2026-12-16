@@ -1,0 +1,31 @@
+# MySchoolBucks. For now this holds only the one-time sign-in code that mailwatch
+# (mailwatch.yaml) copies out of the MySchoolBucks "Multifactor Authentication" email into the
+# Secret "msb-otp", key "code". The Secret exists for about 20 minutes after each email and is then
+# deleted, so a missing Secret means no current code. Read it with:
+#   kubectl -n msb get secret msb-otp -o jsonpath='{.data.code}' | base64 -d
+# or mount it / read it from the pod that needs it (the pod must tolerate it being absent).
+#
+# Any app that uses the code belongs in this file, in this namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: msb
+  labels: {app: msb}
+  annotations:
+    catalog.frostbit.in/purpose: MySchoolBucks helpers. Holds the current one-time sign-in code
+---
+# What mailwatch may do here: nothing but its own Secret. (Creating cannot be limited by name;
+# reading, replacing and deleting can, and are.)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: mailwatch-otp, namespace: msb}
+rules:
+- {apiGroups: [""], resources: [secrets], verbs: [create]}
+- {apiGroups: [""], resources: [secrets], resourceNames: [msb-otp], verbs: [get, update, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: mailwatch-otp, namespace: msb}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mailwatch-otp}
+subjects:
+- {kind: ServiceAccount, name: mailwatch, namespace: mailwatch}

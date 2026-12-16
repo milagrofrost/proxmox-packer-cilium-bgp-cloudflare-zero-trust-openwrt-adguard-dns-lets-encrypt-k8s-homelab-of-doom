@@ -1,0 +1,585 @@
+# Mail watcher: a general-purpose service that reads a mailbox over IMAP and, for each new email
+# that matches a rule in the "rules" ConfigMap below, writes a value from the email into an
+# expiring Kubernetes Secret and/or publishes an MQTT message. It has a namespace of its own so
+# that other services can be added as rules later; each target namespace grants it access in
+# its own file (see msb.yaml).
+#
+# It never changes the mailbox. The folder is opened read-only and messages are fetched with
+# BODY.PEEK, so nothing is marked read, moved, archived or deleted in Gmail. Mail that matches no
+# rule is forgotten; all that is kept is a bookmark (the last UID looked at) in the ConfigMap "state".
+#
+# Rules, in rules.json below (re-read on every poll, so no restart is needed after a merge):
+#   name, and any of from / to / subject / body (regular expressions, case insensitive, all must
+#   match), not_from / not_to / not_subject / not_body (any match rejects the email),
+#   extract {"key": "regex with one group"},
+#   auth_domain  require Gmail's own verdict "dmarc=pass" for this domain, so a forged email
+#                cannot plant a value. Use it for anything that unlocks something.
+#   secret       {namespace, name, key, field, ttl_field | ttl_minutes}: store extract[field] in that
+#                Secret. It expires at the email's own time plus the lifetime the email states
+#                (ttl_field names an extract key holding minutes), and is deleted after that.
+#                A new matching email replaces it. Never logged.
+#   topic        also publish a JSON summary to this MQTT topic (Mosquitto). Off unless set.
+#   include_body add the text to the MQTT message.
+#
+# Secret, created by hand after the apply and never committed. Use an app password (Google Account,
+# Security, 2-Step Verification, App passwords), not the account password:
+#   kubectl -n mailwatch create secret generic imap "--from-literal=user=<address>" "--from-literal=password=<app password without spaces>"
+#   kubectl -n mailwatch rollout restart deploy/mailwatch
+# If the MQTT broker ever gets a login, add a secret "mqtt" with keys user and password.
+#
+# To try rules without writing anything, set DRY_RUN to "1": matches are only written to the pod log.
+# On first start nothing already in the mailbox is replayed; FIRST_RUN_LOOKBACK_HOURS looks back.
+# To watch a Gmail label instead of the inbox, set MAILBOX to the label name.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mailwatch
+  labels: {app: mailwatch}
+  annotations:
+    catalog.frostbit.in/purpose: Watches a mailbox, read-only, and turns matching emails into expiring Secrets or MQTT messages
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: mailwatch, labels: {app: mailwatch}}
+data:
+  mailwatch.py: |
+    """Watches a mailbox over IMAP, read-only, and acts on each new email that matches a rule:
+    it writes a value from the email into an expiring Kubernetes Secret, and/or publishes to MQTT. The mailbox itself is never changed: it is opened read-only and
+    messages are fetched with BODY.PEEK, so nothing is marked read, moved or deleted.
+    What the service remembers is a bookmark (the last UID it looked at), kept in a ConfigMap."""
+    import base64
+    import email
+    import email.utils
+    import html
+    import imaplib
+    import json
+    import os
+    import re
+    import socket
+    import struct
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from datetime import datetime, timedelta, timezone
+    from email import policy
+
+    IMAP_HOST = os.environ.get("IMAP_HOST", "imap.gmail.com")
+    IMAP_USER = os.environ.get("IMAP_USER", "")
+    IMAP_PASSWORD = os.environ.get("IMAP_PASSWORD", "").replace(" ", "")  # Google shows app passwords in groups
+    MAILBOX = os.environ.get("MAILBOX", "INBOX")
+    MQTT_HOST = os.environ.get("MQTT_HOST", "service.mosquito.svc.cluster.local")
+    MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+    MQTT_USER = os.environ.get("MQTT_USER", "")
+    MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
+    TOPIC_PREFIX = os.environ.get("TOPIC_PREFIX", "mailwatch")
+    POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "60"))
+    # On the very first run: 0 replays nothing, N looks back N hours.
+    FIRST_RUN_LOOKBACK_HOURS = int(os.environ.get("FIRST_RUN_LOOKBACK_HOURS", "0"))
+    RULES_FILE = os.environ.get("RULES_FILE", "/rules/rules.json")
+    STATE_FILE = os.environ.get("STATE_FILE", "")  # set for local tests; else a ConfigMap
+    DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
+
+    MAX_PER_POLL = 100
+    FETCH_BYTES = 128 * 1024
+    MATCH_CHARS = 20000
+    SNIPPET_CHARS = 300
+    SEEN_KEEP = 500
+
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    STATE_PATH = "/api/v1/namespaces/mailwatch/configmaps"
+    EXPIRES = "mailwatch.frostbit.in/expires-at"
+
+
+    def log(*args):
+        print(*args, flush=True)
+
+
+    # ---------------------------------------------------------------- rules
+
+    FIELDS = ("from", "to", "subject", "body")
+
+
+    def load_rules(path=None):
+        """Returns the usable rules. A broken rule is skipped and logged, never fatal."""
+        path = path or RULES_FILE
+        with open(path) as f:
+            raw = json.load(f).get("rules", [])
+        rules = []
+        for i, rule in enumerate(raw):
+            name = str(rule.get("name") or f"rule{i + 1}")
+            try:
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                    raise ValueError("name may only hold letters, digits, - and _")
+                if not any(rule.get(k) for k in FIELDS):
+                    raise ValueError("needs at least one of from, to, subject, body")
+                secret = rule.get("secret")
+                if secret:
+                    for k in ("namespace", "name", "field"):
+                        if not secret.get(k):
+                            raise ValueError(f"secret needs {k}")
+                    if secret["field"] not in (rule.get("extract") or {}):
+                        raise ValueError("secret.field must be one of the extract keys")
+                rules.append({
+                    "name": name,
+                    "topic": str(rule["topic"]) if rule.get("topic") else None,
+                    "secret": secret or None,
+                    "auth_domain": str(rule.get("auth_domain") or "").lower(),
+                    "all": {k: re.compile(rule[k], re.I) for k in FIELDS if rule.get(k)},
+                    "none": {k: re.compile(rule["not_" + k], re.I) for k in FIELDS if rule.get("not_" + k)},
+                    "extract": {k: re.compile(v, re.I) for k, v in (rule.get("extract") or {}).items()},
+                    "include_body": bool(rule.get("include_body")),
+                })
+            except (re.error, ValueError, TypeError) as e:
+                log(f"rules: skipping {name}: {e}")
+        return rules
+
+
+    def authenticated(header, domain):
+        """True if the receiving server (Gmail) says the message passed DMARC for this domain."""
+        h = header.lower()
+        return "dmarc=pass" in h and re.search(r"header\.from=" + re.escape(domain) + r"(\s|;|$)", h) is not None
+
+
+    def match(rule, mail):
+        """Returns {} or the extracted fields if the mail fits the rule, None if it does not."""
+        if rule["auth_domain"] and not authenticated(mail["auth"], rule["auth_domain"]):
+            return None
+        for field, rx in rule["all"].items():
+            if not rx.search(mail[field]):
+                return None
+        for field, rx in rule["none"].items():
+            if rx.search(mail[field]):
+                return None
+        found = {}
+        for key, rx in rule["extract"].items():
+            m = rx.search(mail["subject"] + "\n" + mail["body"])
+            if m:
+                found[key] = m.group(1) if m.groups() else m.group(0)
+        return found
+
+
+    # ---------------------------------------------------------------- mail
+
+    def text_of(msg):
+        part = msg.get_body(preferencelist=("plain", "html"))
+        if part is None:
+            return ""
+        try:
+            text = part.get_content()
+        except Exception:
+            payload = part.get_payload(decode=True) or b""
+            text = payload.decode("utf-8", errors="replace")
+        if part.get_content_type() == "text/html":
+            text = re.sub(r"(?is)<(script|style).*?</\1>", " ", text)
+            text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", text))
+        return re.sub(r"\s+", " ", text).strip()
+
+
+    def parse(raw):
+        msg = email.message_from_bytes(raw, policy=policy.default)
+        def head(name):
+            try:
+                return str(msg[name] or "")
+            except Exception:
+                return ""
+        body = text_of(msg)[:MATCH_CHARS]
+        return {
+            "from": head("From"), "to": head("To"), "subject": head("Subject"),
+            "date": head("Date"), "message_id": head("Message-ID").strip(), "body": body,
+            # The topmost one is added by the receiving server, so the sender cannot forge it.
+            "auth": " ".join(str(msg.get_all("Authentication-Results", [""])[0]).split()),
+        }
+
+
+    def payload_for(rule, mail, found):
+        out = {
+            "rule": rule["name"], "from": mail["from"], "subject": mail["subject"],
+            "date": mail["date"], "message_id": mail["message_id"],
+            "snippet": mail["body"][:SNIPPET_CHARS], "extracted": found,
+        }
+        if rule["include_body"]:
+            out["body"] = mail["body"]
+        return out
+
+
+    # ---------------------------------------------------------------- MQTT (just enough to publish)
+
+    def _varint(n):
+        out = bytearray()
+        while True:
+            byte, n = n % 128, n // 128
+            out.append(byte | (128 if n else 0))
+            if not n:
+                return bytes(out)
+
+
+    def _utf(s):
+        data = s.encode()
+        return struct.pack(">H", len(data)) + data
+
+
+    def _read(sock, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("broker closed the connection")
+            buf += chunk
+        return buf
+
+
+    def mqtt_publish(messages, host=None, port=None):
+        """messages is a list of (topic, payload text, retain). QoS 1: waits for the broker's ack."""
+        host, port = host or MQTT_HOST, port or MQTT_PORT
+        with socket.create_connection((host, port), timeout=20) as sock:
+            flags = 0x02
+            body = _utf("MQTT") + bytes([4])
+            if MQTT_USER:
+                flags |= 0x80 | (0x40 if MQTT_PASSWORD else 0)
+            client = f"mailwatch-{os.getpid()}-{int(time.time())}"
+            vh = body + bytes([flags]) + struct.pack(">H", 30) + _utf(client)
+            if MQTT_USER:
+                vh += _utf(MQTT_USER) + (_utf(MQTT_PASSWORD) if MQTT_PASSWORD else b"")
+            sock.sendall(b"\x10" + _varint(len(vh)) + vh)
+            ack = _read(sock, 4)
+            if ack[0] != 0x20 or ack[3] != 0:
+                raise ConnectionError(f"broker refused the connection (code {ack[3]})")
+            for n, (topic, text, retain) in enumerate(messages, 1):
+                vh = _utf(topic) + struct.pack(">H", n)
+                data = vh + text.encode()
+                sock.sendall(bytes([0x32 | (1 if retain else 0)]) + _varint(len(data)) + data)
+                ack = _read(sock, 4)
+                if ack[0] != 0x40 or struct.unpack(">H", ack[2:4])[0] != n:
+                    raise ConnectionError("broker did not acknowledge the message")
+            sock.sendall(b"\xe0\x00")
+
+
+    # ---------------------------------------------------------------- expiring Secrets
+
+    def secret_path(namespace, name=""):
+        return f"/api/v1/namespaces/{namespace}/secrets" + (f"/{name}" if name else "")
+
+
+    def write_secret(spec, value, expires_at):
+        """Creates or replaces the Secret. It carries its own expiry in an annotation."""
+        body = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                "metadata": {"name": spec["name"], "namespace": spec["namespace"],
+                             "labels": {"app.kubernetes.io/managed-by": "mailwatch"},
+                             "annotations": {EXPIRES: str(int(expires_at))}},
+                "data": {spec.get("key", "code"): base64.b64encode(value.encode()).decode()}}
+        try:
+            k8s("POST", secret_path(spec["namespace"]), body)
+        except urllib.error.HTTPError as e:
+            if e.code != 409:
+                raise
+            k8s("PUT", secret_path(spec["namespace"], spec["name"]), body)
+
+
+    def expire_secrets(rules, now=None):
+        """Deletes each rule's Secret once its expiry has passed. Returns how many were deleted."""
+        now = now or time.time()
+        gone = 0
+        for spec in {(r["secret"]["namespace"], r["secret"]["name"]) for r in rules if r["secret"]}:
+            try:
+                current = k8s("GET", secret_path(*spec))
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    continue
+                raise
+            meta = current["metadata"]
+            stamp = (meta.get("annotations") or {}).get(EXPIRES, "")
+            if stamp.isdigit():
+                if int(stamp) > now:
+                    continue
+            elif (meta.get("labels") or {}).get("app.kubernetes.io/managed-by") != "mailwatch":
+                continue  # not ours: never delete it
+            k8s("DELETE", secret_path(*spec))
+            gone += 1
+            log(f"secret {spec[0]}/{spec[1]} expired and was deleted")
+        return gone
+
+
+    def expiry_for(rule, mail, found):
+        """When the value stops being valid: the email's own time plus the lifetime it states."""
+        spec = rule["secret"]
+        minutes = spec.get("ttl_minutes", 20)
+        if spec.get("ttl_field") and str(found.get(spec["ttl_field"], "")).isdigit():
+            minutes = int(found[spec["ttl_field"]])
+        try:
+            sent = email.utils.parsedate_to_datetime(mail["date"]).timestamp()
+        except (TypeError, ValueError):
+            sent = time.time()
+        return sent + minutes * 60
+
+
+    # ---------------------------------------------------------------- bookmark
+
+    def k8s(method, path, body=None):
+        with open(f"{SA}/token") as f:
+            token = f.read()
+        import ssl
+        req = urllib.request.Request(
+            "https://kubernetes.default.svc" + path, method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+        with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+            return json.load(resp)
+
+
+    def load_state():
+        """Returns (state, exists)."""
+        if STATE_FILE:
+            try:
+                with open(STATE_FILE) as f:
+                    return json.load(f), True
+            except FileNotFoundError:
+                return {}, False
+        try:
+            return json.loads(k8s("GET", f"{STATE_PATH}/state")["data"]["state"]), True
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            return {}, False
+
+
+    def save_state(state, exists):
+        if STATE_FILE:
+            with open(STATE_FILE, "w") as f:
+                json.dump(state, f)
+            return
+        body = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "state"},
+                "data": {"state": json.dumps(state)}}
+        if exists:
+            k8s("PUT", f"{STATE_PATH}/state", body)
+        else:
+            k8s("POST", STATE_PATH, body)
+
+
+    # ---------------------------------------------------------------- polling
+
+    def quote_mailbox(name):
+        return f'"{name}"' if " " in name or "[" in name else name
+
+
+    def poll(imap, rules, state, publish, store=write_secret):
+        """One pass. Returns the number of messages published. Mutates state; the caller saves it."""
+        typ, _ = imap.select(quote_mailbox(MAILBOX), readonly=True)
+        if typ != "OK":
+            raise RuntimeError(f"cannot open mailbox {MAILBOX}")
+        validity = imap.response("UIDVALIDITY")[1][0].decode()
+
+        def uids(criteria):
+            typ, data = imap.uid("SEARCH", None, *criteria)
+            if typ != "OK":
+                raise RuntimeError("search failed")
+            return sorted(int(u) for u in data[0].split())
+
+        last = state.get("last_uid")
+        if state.get("validity") != validity or last is None:
+            if state.get("validity") not in (None, validity):
+                log("mailbox was renumbered by the server, starting from the newest message")
+            state["validity"], state["seen"] = validity, []
+            if FIRST_RUN_LOOKBACK_HOURS > 0:
+                since = (datetime.now(timezone.utc) - timedelta(hours=FIRST_RUN_LOOKBACK_HOURS))
+                found = uids(["SINCE", since.strftime("%d-%b-%Y")])
+                last = (min(found) - 1) if found else (max(uids(["ALL"]) or [0]))
+            else:
+                last = max(uids(["ALL"]) or [0])
+            state["last_uid"] = last
+            log(f"starting after UID {last}")
+
+        # "n:*" always returns the newest message even when it is older than n.
+        new = [u for u in uids(["UID", f"{last + 1}:*"]) if u > last][:MAX_PER_POLL]
+        sent = 0
+        for uid in new:
+            typ, data = imap.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{FETCH_BYTES}>)")
+            raw = next((p[1] for p in data if isinstance(p, tuple)), None) if typ == "OK" else None
+            if raw is None:
+                log(f"UID {uid}: could not fetch, will retry")
+                break
+            mail = parse(raw)
+            mid = mail["message_id"]
+            if not (mid and mid in state["seen"]):
+                for rule in rules:
+                    found = match(rule, mail)
+                    if found is None:
+                        continue
+                    if DRY_RUN:
+                        log(f"UID {uid}: rule {rule['name']} would match: {mail['subject'][:80]}")
+                        sent += 1
+                        continue
+                    spec = rule["secret"]
+                    if spec:
+                        value = found.get(spec["field"])
+                        expires = expiry_for(rule, mail, found)
+                        if not value:
+                            log(f"UID {uid}: rule {rule['name']} matched but found no {spec['field']}")
+                        elif expires <= time.time():
+                            log(f"UID {uid}: rule {rule['name']} matched but it has already expired")
+                        else:
+                            store(spec, value, expires)  # the value itself is never logged
+                            log(f"UID {uid}: rule {rule['name']} stored {spec['namespace']}/{spec['name']}")
+                    if rule["topic"]:
+                        publish([(rule["topic"], json.dumps(payload_for(rule, mail, found)), False)])
+                        log(f"UID {uid}: rule {rule['name']} published to {rule['topic']}")
+                    sent += 1
+            if mid:
+                state["seen"] = (state["seen"] + [mid])[-SEEN_KEEP:]
+            state["last_uid"] = uid
+        return sent
+
+
+    def status_message(ok, detail=""):
+        return (f"{TOPIC_PREFIX}/status",
+                json.dumps({"ok": ok, "detail": detail, "time": int(time.time())}), True)
+
+
+    def run_once(rules=None, publish=mqtt_publish):
+        state, exists = load_state()
+        rules = rules if rules is not None else load_rules()
+        imap = imaplib.IMAP4_SSL(IMAP_HOST, timeout=60)
+        try:
+            imap.login(IMAP_USER, IMAP_PASSWORD)
+            sent = poll(imap, rules, state, publish)
+        finally:
+            try:
+                imap.logout()
+            except Exception:
+                pass
+        state["time"] = int(time.time())
+        save_state(state, exists)
+        return sent
+
+
+    def uses_mqtt():
+        try:
+            return any(r["topic"] for r in load_rules())
+        except Exception:
+            return False
+
+
+    def main():
+        if not IMAP_USER or not IMAP_PASSWORD:
+            log("no mail credentials (secret imap), waiting")
+            while True:
+                time.sleep(3600)
+        log(f"watching {MAILBOX} on {IMAP_HOST}, every {POLL_SECONDS}s, read-only"
+            + (", DRY RUN" if DRY_RUN else ""))
+        last_status = None
+        while True:
+            try:
+                expire_secrets(load_rules())
+            except Exception as e:
+                log("expiring secrets failed:", type(e).__name__, e)
+            try:
+                run_once()
+                status = (True, "")
+            except imaplib.IMAP4.error as e:
+                # Never print more than the type: login errors can echo the account.
+                status = (False, "imap error")
+                log("imap error:", type(e).__name__)
+            except Exception as e:
+                status = (False, type(e).__name__)
+                log("poll failed:", type(e).__name__, e)
+            if status != last_status and not DRY_RUN and uses_mqtt():
+                try:
+                    mqtt_publish([status_message(*status)])
+                    last_status = status
+                except Exception as e:
+                    log("status publish failed:", type(e).__name__)
+            time.sleep(POLL_SECONDS)
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: rules, namespace: mailwatch, labels: {app: mailwatch}}
+data:
+  rules.json: |
+    {
+      "rules": [
+        {
+          "name": "msb-otp",
+          "from": "do-not-reply-otp@myschoolbucks\\.com",
+          "subject": "Multifactor Authentication",
+          "auth_domain": "myschoolbucks.com",
+          "extract": {
+            "code": "single-use code is ([0-9]{6})",
+            "minutes": "expire in ([0-9]+) minutes"
+          },
+          "secret": {
+            "namespace": "msb",
+            "name": "msb-otp",
+            "key": "code",
+            "field": "code",
+            "ttl_field": "minutes"
+          }
+        }
+      ]
+    }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: mailwatch, namespace: mailwatch}
+---
+# Only to keep the bookmark in the ConfigMap "state". Access to other namespaces is granted there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: mailwatch, namespace: mailwatch}
+rules:
+- {apiGroups: [""], resources: [configmaps], verbs: [create]}
+- {apiGroups: [""], resources: [configmaps], resourceNames: [state], verbs: [get, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: mailwatch, namespace: mailwatch}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mailwatch}
+subjects:
+- {kind: ServiceAccount, name: mailwatch, namespace: mailwatch}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mailwatch, namespace: mailwatch, labels: {app: mailwatch}}
+spec:
+  replicas: 1
+  # Two watchers would act on every match twice.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: mailwatch}}
+  template:
+    metadata: {labels: {app: mailwatch}}
+    spec:
+      serviceAccountName: mailwatch
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+      - name: mailwatch
+        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        command: [python, -B, -u, /code/mailwatch.py]
+        env:
+        - {name: TZ, value: America/New_York}
+        - {name: IMAP_HOST, value: imap.gmail.com}
+        - {name: MAILBOX, value: INBOX}
+        - {name: POLL_SECONDS, value: "30"}
+        - {name: FIRST_RUN_LOOKBACK_HOURS, value: "0"}
+        - {name: DRY_RUN, value: "0"}
+        - {name: MQTT_HOST, value: service.mosquito.svc.cluster.local}
+        - {name: TOPIC_PREFIX, value: mailwatch}
+        - name: IMAP_USER
+          valueFrom: {secretKeyRef: {name: imap, key: user, optional: true}}
+        - name: IMAP_PASSWORD
+          valueFrom: {secretKeyRef: {name: imap, key: password, optional: true}}
+        - name: MQTT_USER
+          valueFrom: {secretKeyRef: {name: mqtt, key: user, optional: true}}
+        - name: MQTT_PASSWORD
+          valueFrom: {secretKeyRef: {name: mqtt, key: password, optional: true}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources: {requests: {cpu: 10m, memory: 48Mi}, limits: {memory: 192Mi}}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+        - {name: rules, mountPath: /rules, readOnly: true}
+      volumes:
+      - {name: code, configMap: {name: code}}
+      - {name: rules, configMap: {name: rules}}
