@@ -1,5 +1,5 @@
 # Google Drive backup: a nightly one-way copy (Drive to local) with rclone, a small
-# LAN-only dashboard and Telegram alerts.
+# dashboard and Telegram alerts.
 #
 #   /usbdrive/gdrive/current     mirror of My Drive
 #   /usbdrive/gdrive/computers   mirrors of the folders listed in the "folders" ConfigMap
@@ -31,13 +31,27 @@
 #   the "run now" button, or kubectl -n gdrive create job --from=cronjob/gdrive-sync first-run
 # When it has succeeded, set suspend: false below and apply again.
 #
-# Dashboard: kubectl -n gdrive get svc dashboard. It has no login, so it is LAN only.
+# Dashboard: https://gdrive.frostbit.in, or kubectl -n gdrive get svc dashboard at home. It has no
+# login of its own and its "run now" button starts a sync, so it relies on the Cloudflare Access
+# sign-in for the domain. Keep it behind that.
 # After editing the code in the ConfigMap, restart deploy/dashboard and deploy/checker.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: gdrive
   labels: {app: gdrive}
+---
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: gdrive
+  name: cloudflare-api-token-secret
+  namespace: gdrive
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -909,6 +923,69 @@ subjects:
   spec:
     fqdn: drive-backup.frostbit.in
     target: http://pages.gdrive.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: gdrive
+  name: gateway
+  namespace: gdrive
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: gdrive.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: gdrive.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-gdrive
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: gdrive
+  name: route
+  namespace: gdrive
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: gdrive
+  rules:
+  - backendRefs:
+    - name: dashboard
+      port: 80
+    matches: null
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: gdrive
+  name: tunnel
+  namespace: gdrive
+subjects:
+- name: gateway
+  spec:
+    fqdn: gdrive.frostbit.in
+    target: http://cilium-gateway-gateway.gdrive.svc.cluster.local:80
 tunnelRef:
   kind: ClusterTunnel
   name: k8s-cluster-tunnel
