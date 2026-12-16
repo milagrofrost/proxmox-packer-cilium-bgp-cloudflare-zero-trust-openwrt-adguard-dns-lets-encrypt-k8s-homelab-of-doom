@@ -31,6 +31,18 @@ Argo CD asks GitHub for changes every hour as a fallback, and at once when GitHu
 The webhook path skips the Cloudflare sign-in (see [4-zero-trust](../4-zero-trust/terraform/README.md)),
 and Argo CD refuses a call that isn't signed with the shared secret.
 
+Two things sit **outside this repo**, in Cloudflare, and both are needed:
+
+- The Access bypass for `argocd.frostbit.in/api/webhook`, from the Terraform above.
+- A **firewall custom rule**, `argocd webhook from GitHub`, first in the list of custom rules for the
+  zone (Security > Security rules). It skips the remaining custom rules for a POST to that host and path
+  from GitHub's webhook addresses. Without it the "block known bots" rule stops GitHub's sender
+  (`GitHub-Hookshot`) with a Cloudflare "Attention Required" page, before Access sees it. The address list
+  is `local.github_hook_ips` in [main.tf](../4-zero-trust/terraform/main.tf), and the two must match.
+
+If deliveries in GitHub's Recent Deliveries start failing with a 403 and that page, check this rule's list
+against `https://api.github.com/meta` (the `hooks` entry).
+
 1. Make a secret and keep it out of git:
 
        SECRET=$(openssl rand -hex 20)
