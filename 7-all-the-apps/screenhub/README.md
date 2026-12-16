@@ -10,4 +10,8 @@ Argo CD applies it from that repo, through [argocd/apps/screenhub.yaml](../../ar
 It waits for **Sync** until you turn on automatic sync there.
 
 It uses the Cilium load balancer pool from section 3, the NFS server from section 6 and the
-[Home Assistant](../homeass.yaml) deployment in this folder. It has no login, so keep it on your LAN.
+[Home Assistant](../homeass.yaml) deployment in this folder.
+
+It is on the internet as `screenhub.frostbit.in`, through the `TunnelBinding` in its own repo. The app has no
+login of its own: the Cloudflare Access sign-in in front of it is the only protection. The nightly
+[access check](../../4-zero-trust/access-check/check.py) lists the name, so a gap in Access gets reported.
