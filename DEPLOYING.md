@@ -11,7 +11,7 @@ straight after; the nightly check below notices when you forget.
 | Apps | Kubernetes | [7-all-the-apps](7-all-the-apps) | Argo CD, when you merge ([how](UPDATES.md)) | Argo CD, daily report |
 | VM template | Proxmox | [1-packer](1-packer) | Packer, by hand | |
 | The 3 VMs | Proxmox | [2-terraform](2-terraform) | Terraform, by hand or Semaphore | Semaphore: nightly `plan` |
-| Cloudflare Access | Cloudflare | [4-zero-trust](4-zero-trust) | Terraform, by hand | daily [access check](4-zero-trust/access-check/README.md), and a [config check](4-zero-trust/access-config-check/README.md) of who may sign in |
+| Cloudflare Access | Cloudflare | [4-zero-trust](4-zero-trust) | Terraform, by hand or Semaphore | Semaphore: nightly `plan`; daily [access check](4-zero-trust/access-check/README.md), and a [config check](4-zero-trust/access-config-check/README.md) of who may sign in |
 | Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook in [proxmox-host](proxmox-host) | Semaphore: nightly dry run |
 | Backup check, config backup | Proxmox host | [proxmox-host](proxmox-host) | Ansible playbook | same |
 | Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
