@@ -496,8 +496,19 @@ spec:
           containers:
           - name: msb-sync
             image: mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
-            # A headed Chromium needs a display; Xvfb is a virtual one.
-            command: [xvfb-run, -a, python, -B, -u, /code/msb_sync.py]
+            # The image has Chromium but not the Python package for driving it, so install it (into /tmp)
+            # first. Keep the version equal to the image tag. A headed Chromium needs a display; Xvfb is
+            # a virtual one (xvfb-run hung in this pod, so it is started directly).
+            command:
+            - sh
+            - -c
+            - |
+              set -e
+              pip install -q --no-cache-dir --disable-pip-version-check --target /tmp/pylib playwright==1.66.0
+              Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
+              sleep 2
+              export PYTHONPATH=/tmp/pylib DISPLAY=:99
+              exec python -B -u /code/msb_sync.py
             env:
             - {name: TZ, value: America/New_York}
             - {name: HOME, value: /tmp}
