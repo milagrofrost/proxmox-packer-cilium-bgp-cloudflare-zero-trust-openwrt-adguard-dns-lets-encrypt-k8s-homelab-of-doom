@@ -31,7 +31,6 @@ After a Kubernetes upgrade, change `KUBERNETES` in [validate.py](.github/validat
 | `homeass` | A new version can change its database | Back up |
 | `mybibliotheca`, `mybibliotheca-db` | The same | Back up |
 | `plex` | The same | Check last night's snapshot of its folder |
-| `gdrive` | Sometimes applied by hand before merging | Check that `main` has the latest |
 
 Every other app in `7-all-the-apps` applies on merge. Most restart, with a short outage.
 
