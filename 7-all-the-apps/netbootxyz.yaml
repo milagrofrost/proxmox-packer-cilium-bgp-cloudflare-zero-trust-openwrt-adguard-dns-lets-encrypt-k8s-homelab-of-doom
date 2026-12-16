@@ -5,14 +5,18 @@
 #   - the node's own address, 10.10.101.253 (k8s-w2), where TFTP (UDP 69) answers. TFTP replies
 #     come from a random port, which breaks behind a LoadBalancer, so the pod uses the host network
 #     and stays on that node.
-#   - a LoadBalancer address in 10.10.100.x for the web page (3000) and the asset mirror (80).
+#   - a LoadBalancer address in 10.10.100.x for the web page (3000) and the asset mirror (80), and a
+#     Gateway for https://netbootxyz.frostbit.in.
 #
 # Nothing boots from it until the router's DHCP hands out where to look. On the router, set:
 #   next-server (option 66): 10.10.101.253
 #   boot file   (option 67): netboot.xyz.efi        for UEFI computers
 #                            netboot.xyz.kpxe       for old BIOS computers
 #
-# The web page has no login and is not put on the internet: there is no TunnelBinding. Don't add one.
+# The web page has no login of its own. The TunnelBinding puts it on the internet at
+# https://netbootxyz.frostbit.in, so it relies on the Cloudflare Access sign-in for the domain. It
+# can edit the boot menu and download files to the NFS share, so keep it behind that sign-in. TFTP
+# and DHCP are home network only.
 #
 # Before it first runs, create /nfsshare/apps/netbootxyz/config and /nfsshare/apps/netbootxyz/assets
 # on the NFS server. The assets folder holds downloaded images and can be emptied at any time.
@@ -26,10 +30,20 @@ metadata:
   name: netbootxyz
 ---
 apiVersion: v1
-kind: Service
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
 metadata:
   annotations:
-    external-dns.alpha.kubernetes.io/hostname: netbootxyz.frostbit.in
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: netbootxyz
+  name: cloudflare-api-token-secret
+  namespace: netbootxyz
+---
+apiVersion: v1
+kind: Service
+metadata:
   labels:
     app: netbootxyz
     service-type: internal
@@ -130,3 +144,66 @@ spec:
       - name: persist
         persistentVolumeClaim:
           claimName: persist
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: netbootxyz
+  name: gateway
+  namespace: netbootxyz
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: netbootxyz.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: netbootxyz.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-netbootxyz
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: netbootxyz
+  name: route
+  namespace: netbootxyz
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: netbootxyz
+  rules:
+  - backendRefs:
+    - name: service
+      port: 3000
+    matches: null
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: netbootxyz
+  name: tunnel
+  namespace: netbootxyz
+subjects:
+- name: gateway
+  spec:
+    fqdn: netbootxyz.frostbit.in
+    target: http://cilium-gateway-gateway.netbootxyz.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
