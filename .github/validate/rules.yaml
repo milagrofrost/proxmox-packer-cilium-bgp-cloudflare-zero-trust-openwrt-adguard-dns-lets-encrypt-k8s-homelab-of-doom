@@ -3,6 +3,7 @@
 # Hostnames that a TunnelBinding puts on the internet.
 published:
 - adguard.frostbit.in
+- argocd.frostbit.in
 - c30.frostbit.in
 - catalog.frostbit.in
 - changedetect.frostbit.in
