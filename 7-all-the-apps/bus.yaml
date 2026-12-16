@@ -3,10 +3,10 @@
 # ConfigMap with the script, a CronJob.
 #
 # How the site works (read from the web app, 2026-12-16, nothing secret read):
-#   sign-in   AWS Cognito, user pool us-east-1_sfRczsC0e, public app client 3c5382gsq7g13djnejo98p2d98, email + password,
-#             no captcha, no MFA prompt seen. This script tries the plain USER_PASSWORD_AUTH flow first. If Cognito
-#             says that flow is not enabled for the client, the run stops with that error name, and v2 will drive
-#             Chromium through the login page the way msb-sync does.
+#   sign-in   AWS Cognito (user pool us-east-1_sfRczsC0e, public app client 3c5382gsq7g13djnejo98p2d98), email + password.
+#             Checked 2026-12-16: the client allows neither USER_PASSWORD_AUTH nor USER_SRP_AUTH (the first run failed with
+#             InvalidParameterException), so the script drives the hosted login page in Chromium (authorization code +
+#             PKCE) like msb-sync, and trades the code for a token at login.myridek12.tylerapp.com/oauth2/token.
 #   live bus  SignalR hub  https://myridek12.tylerapi.com/livevehiclehub?x-tenant-id=<district id>
 #             (district = Greater Clark County Schools, id 048e3e60-25c9-43d4-9885-223cb07d38e9). The page lists the
 #             student on run "2715 UES PM" with pickup/dropoff times.
@@ -42,19 +42,24 @@ data:
     """Signs in to My Ride K-12 (AWS Cognito), connects to the live vehicle SignalR hub and publishes what it
     pushes to MQTT. Runs as a CronJob for a fixed window and exits. v1: listen and log, to learn the message format.
     The username, password and tokens are never logged or published. One try per run, never a retry loop."""
+    import base64
+    import hashlib
     import json
     import os
+    import secrets
     import socket
     import struct
     import sys
     import time
     import urllib.error
+    import urllib.parse
     import urllib.request
 
     USER = os.environ.get("BUS_USERNAME", "")
     PASSWORD = os.environ.get("BUS_PASSWORD", "")
     CLIENT_ID = os.environ.get("COGNITO_CLIENT_ID", "3c5382gsq7g13djnejo98p2d98")
-    REGION = os.environ.get("COGNITO_REGION", "us-east-1")
+    LOGIN = os.environ.get("LOGIN_HOST", "https://login.myridek12.tylerapp.com").rstrip("/")
+    REDIRECT = "https://myridek12.tylerapp.com/authentication/login-callback"
     API = os.environ.get("API", "https://myridek12.tylerapi.com").rstrip("/")
     TENANT = os.environ.get("TENANT_ID", "048e3e60-25c9-43d4-9885-223cb07d38e9")
     MQTT_HOST = os.environ.get("MQTT_HOST", "service.mosquito.svc.cluster.local")
@@ -137,29 +142,68 @@ data:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", "replace")
-            try:
-                kind = json.loads(raw).get("__type", "")
-            except ValueError:
-                kind = ""
-            raise Stop(f"{url.split('?')[0].split('/')[2]} answered HTTP {e.code} {kind}".strip())
+            raise Stop(f"{url.split('?')[0].split('/')[2]} answered HTTP {e.code}")
+
+
+    def b64url(raw):
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
     def sign_in():
-        """Cognito USER_PASSWORD_AUTH with the public app client. Returns the access token."""
-        out = post_json(f"https://cognito-idp.{REGION}.amazonaws.com/", {
-            "AuthFlow": "USER_PASSWORD_AUTH", "ClientId": CLIENT_ID,
-            "AuthParameters": {"USERNAME": USER, "PASSWORD": PASSWORD}},
-            {"Content-Type": "application/x-amz-json-1.1",
-             "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth"})
-        if out.get("ChallengeName"):
-            raise Stop(f"Cognito asked for a challenge: {out['ChallengeName']}")
-        token = (out.get("AuthenticationResult") or {}).get("AccessToken")
+        """The site's own sign-in: the hosted Cognito login page (authorization code + PKCE; the app client allows no
+        other flow). A real Chromium fills the form like a person; the code it is redirected back with is caught
+        before the site's own app can use it and traded for an access token. Returns the access token."""
+        from playwright.sync_api import sync_playwright  # only here, so the rest can be tested without it
+        verifier = b64url(secrets.token_bytes(48))
+        state = b64url(secrets.token_bytes(12))
+        query = urllib.parse.urlencode({
+            "client_id": CLIENT_ID, "redirect_uri": REDIRECT, "response_type": "code", "state": state,
+            "scope": "openid email phone profile aws.cognito.signin.user.admin",
+            "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()), "code_challenge_method": "S256"})
+        got = {}
+
+        def catch(route):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(route.request.url).query)
+            got["code"], got["state"] = (q.get("code") or [""])[0], (q.get("state") or [""])[0]
+            route.abort()
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=False)  # headed, under the pod's virtual display, like msb-sync
+            try:
+                ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US",
+                                          timezone_id=os.environ.get("TZ", "America/New_York"))
+                ctx.route(REDIRECT + "*", catch)
+                page = ctx.new_page()
+                page.goto(f"{LOGIN}/oauth2/authorize?{query}", wait_until="domcontentloaded")
+                email = page.locator("input[type=email]:visible").first
+                email.wait_for(timeout=45000)
+                log("sign-in: entering the credentials")
+                email.fill(USER)
+                page.locator("input[type=password]:visible").first.fill(PASSWORD)
+                page.locator("button[type=submit]:visible").first.click()
+                end = time.time() + 60
+                while not got and time.time() < end:
+                    page.wait_for_timeout(500)
+                if not got:
+                    raise Stop("sign-in did not finish (wrong password, a challenge, or a changed page) at "
+                               + urllib.parse.urlparse(page.url).path)
+            finally:
+                browser.close()
+        if not got.get("code") or got.get("state") != state:
+            raise Stop("sign-in came back without a usable code")
+        data = urllib.parse.urlencode({"grant_type": "authorization_code", "client_id": CLIENT_ID, "code": got["code"],
+                                       "redirect_uri": REDIRECT, "code_verifier": verifier}).encode()
+        req = urllib.request.Request(f"{LOGIN}/oauth2/token", data=data, method="POST",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                token = json.load(resp).get("access_token")
+        except urllib.error.HTTPError as e:
+            raise Stop(f"token exchange answered HTTP {e.code}")
         if not token:
-            raise Stop("Cognito gave no access token")
+            raise Stop("token exchange gave no access token")
         log("sign-in: ok")
         return token
-
 
     # ---------------------------------------------------------------- the hub
 
@@ -260,17 +304,21 @@ spec:
         metadata: {labels: {app: bus-sync}}
         spec:
           restartPolicy: Never
+          # pwuser (1000) is the user the Playwright image is built for.
           securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
           containers:
           - name: bus-sync
-            image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+            # Same image and start-up as msb-sync: Chromium is in the image, the Python package for driving it is not.
+            image: mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
             command:
             - sh
             - -c
             - |
               set -e
-              pip install -q --no-cache-dir --disable-pip-version-check --target /tmp/pylib websocket-client
-              export PYTHONPATH=/tmp/pylib
+              pip install -q --no-cache-dir --disable-pip-version-check --target /tmp/pylib playwright==1.66.0 websocket-client
+              Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
+              sleep 2
+              export PYTHONPATH=/tmp/pylib DISPLAY=:99
               exec python -B -u /code/bus_sync.py
             env:
             - {name: TZ, value: America/New_York}
@@ -283,10 +331,12 @@ spec:
             - name: BUS_PASSWORD
               valueFrom: {secretKeyRef: {name: myridek12-login, key: password, optional: true}}
             securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
-            resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+            resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
             volumeMounts:
             - {name: code, mountPath: /code, readOnly: true}
             - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
           volumes:
           - {name: code, configMap: {name: code}}
           - {name: tmp, emptyDir: {}}
+          - {name: shm, emptyDir: {medium: Memory, sizeLimit: 512Mi}}
