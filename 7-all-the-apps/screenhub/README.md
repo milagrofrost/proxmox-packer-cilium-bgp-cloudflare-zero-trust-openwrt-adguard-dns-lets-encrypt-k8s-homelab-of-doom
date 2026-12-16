@@ -7,7 +7,8 @@ manifests, Home Assistant entries and rebuild steps live in their own repo:
 **[milagrofrost/screen-hub](https://github.com/milagrofrost/screen-hub)**
 
 Argo CD applies it from that repo, through [argocd/apps/screenhub.yaml](../../argocd/apps/screenhub.yaml).
-It waits for **Sync** until you turn on automatic sync there.
+A push to its `main` applies by itself (a webhook tells Argo CD), and anything deleted from that repo is
+deleted in the cluster too (prune is on, since it has no persistent volumes).
 
 It uses the Cilium load balancer pool from section 3, the NFS server from section 6 and the
 [Home Assistant](../homeass.yaml) deployment in this folder.

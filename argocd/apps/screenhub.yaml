@@ -22,8 +22,13 @@ spec:
     jsonPointers:
     - /data
   syncPolicy:
-    # Manual to start with: press Sync after checking the diff. Once the first sync shows nothing
-    # unexpected, add `automated: {prune: false, selfHeal: false}` like the apps in apps.yaml.
-    # Nothing is ever pruned.
+    # Merged changes apply by themselves. Prune is on here, unlike the apps in apps.yaml, because
+    # Screen Hub has no PVC or PV: its scratch space is an emptyDir, and Whisper's model cache is an
+    # inline NFS mount that pruning never touches. Deleting a file in the screen-hub repo deletes the
+    # object, including the Namespace and the Secret (the real OpenAI key is created by hand). Self-heal
+    # stays off so a `kubectl edit` or a scale to 0 is not undone.
+    automated:
+      prune: true
+      selfHeal: false
     syncOptions:
     - RespectIgnoreDifferences=true
