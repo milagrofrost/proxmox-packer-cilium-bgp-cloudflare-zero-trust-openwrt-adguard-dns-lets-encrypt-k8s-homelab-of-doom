@@ -7,14 +7,47 @@
 #
 # 2. msb-sync, a CronJob that signs in with a real Chromium, chooses "email me a code", waits for
 #    msb-otp, and publishes each student's balance and recent purchases to MQTT (Mosquitto), all
-#    retained: msb/balances, msb/purchases and msb/status ({"ok": false, "detail": ...} when a run
-#    fails). It only reads. It does nothing to get past the site's captcha; if the site refuses a
+#    retained. It only reads. It does nothing to get past the site's captcha; if the site refuses a
 #    sign-in the run stops and says so, and the next scheduled run tries again (never in a loop).
+#    It runs hourly from 10:00 to 17:00 on weekdays (school time).
 #    Run it now:   kubectl -n msb create job --from=cronjob/msb-sync msb-sync-now
 #    Its log:      kubectl -n msb logs job/msb-sync-now
-#    The login is a Secret created by hand and never committed:
+#    The login is the Secret myschoolbucks-login (keys username and password), created by hand and
+#    never committed:
 #      kubectl -n msb create secret generic myschoolbucks-login "--from-literal=username=<user>" "--from-literal=password=<password>"
-#    The page layout was read from a browser capture, so a site redesign shows up as ok: false.
+#    The page layout was read from a browser capture, so a site redesign shows up as a sync problem.
+#
+#    MQTT topics:
+#      msb/student/<name>/state   one per student, e.g. msb/student/jane_doe/state:
+#                                 {"name", "balance", "purchase_count", "last_purchase": {"time", "item", "amount", ...}}
+#      msb/status                 {"ok": true|false, "detail": "...", "time": ...}
+#      msb/balances, msb/purchases  everything in one message each
+#    Home Assistant: its MQTT integration creates the sensors by itself (discovery topics under
+#    homeassistant/). Per student: "Lunch balance" (USD) and "Last purchase" (a timestamp, with the
+#    item, amount and payment as attributes). Plus "MySchoolBucks sync" with "Sync problem" and
+#    "Last successful sync". Example alerts (entity names follow the student's name):
+#
+#      automation:
+#      - alias: School lunch balance low
+#        trigger:
+#        - {platform: numeric_state, entity_id: sensor.jane_doe_school_lunch_lunch_balance, below: 10}
+#        action:
+#        - {service: notify.notify, data: {message: "Jane's lunch balance is ${{ states('sensor.jane_doe_school_lunch_lunch_balance') }}"}}
+#      - alias: School lunch purchase
+#        trigger:
+#        - {platform: state, entity_id: sensor.jane_doe_school_lunch_last_purchase}
+#        condition: "{{ trigger.from_state.state not in ['unknown', 'unavailable'] }}"
+#        action:
+#        - service: notify.notify
+#          data: {message: "Jane bought {{ trigger.to_state.attributes.item }} for {{ trigger.to_state.attributes.amount }}"}
+#      - alias: MySchoolBucks sync broken
+#        trigger:
+#        - {platform: state, entity_id: binary_sensor.myschoolbucks_sync_sync_problem, to: "on", for: "03:00:00"}
+#        action:
+#        - {service: notify.notify, data: {message: "MySchoolBucks sync has been failing for 3 hours"}}
+#
+#    Check the real entity ids in Home Assistant (Settings, Devices) before pasting. A purchase shows up
+#    in the next hourly run, not at once. Amounts are as the site shows them (some lines are $0.00 or negative), so check a real one before using the amount.
 #
 # Any app that uses the code belongs in this file, in this namespace.
 apiVersion: v1
@@ -55,10 +88,13 @@ data:
     msb/status and tries again at the next run. It never retries in a loop.
 
     Topics (all retained):
-      msb/status     {"ok": true|false, "detail": "...", "time": 1700000000}
-      msb/balances   {"time": ..., "students": [{"name": "...", "balance": 2.3}]}
-      msb/purchases  {"time": ..., "students": [{"name": "...", "purchases": [{...}]}]}
-    The username, password and code are never logged or published."""
+      msb/status                 {"ok": true|false, "detail": "...", "time": 1700000000}
+      msb/student/<slug>/state   one per student: {"name", "balance", "time", "purchase_count",
+                                 "last_purchase": {"time" (ISO), "item", "amount", ...} or null}
+      msb/balances, msb/purchases  everything at once, for anything that wants the whole list
+      homeassistant/<kind>/msb_.../config   Home Assistant MQTT discovery, so the sensors appear by themselves
+    <slug> is the student's name in lower case with letters and digits only, so it does not move when the
+    site reorders the list. The username, password and code are never logged or published."""
     import base64
     import json
     import os
@@ -68,9 +104,12 @@ data:
     import struct
     import sys
     import time
+    import unicodedata
     import urllib.error
     import urllib.request
+    from datetime import datetime, timezone
     from html import unescape
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
     BASE = "https://www.myschoolbucks.com"
     USER = os.environ.get("MSB_USERNAME", "")
@@ -80,6 +119,8 @@ data:
     MQTT_USER = os.environ.get("MQTT_USER", "")
     MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
     TOPIC = os.environ.get("TOPIC_PREFIX", "msb")
+    DISCOVERY = os.environ.get("HA_DISCOVERY_PREFIX", "homeassistant")  # empty turns discovery off
+    TIMEZONE = os.environ.get("TZ", "America/New_York")
     OTP_WAIT_SECONDS = int(os.environ.get("OTP_WAIT_SECONDS", "240"))
     PURCHASES_PER_STUDENT = int(os.environ.get("PURCHASES_PER_STUDENT", "15"))
     SA = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -226,6 +267,94 @@ data:
         return (f"{TOPIC}/status", json.dumps({"ok": ok, "detail": detail, "time": int(time.time())}), True)
 
 
+    # ---------------------------------------------------------------- what Home Assistant gets
+
+    def slugs(names):
+        """name -> stable topic part. Lower case letters and digits; a repeat gets _2, _3."""
+        out, used = {}, set()
+        for name in names:
+            plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+            base = re.sub(r"[^a-z0-9]+", "_", plain.lower()).strip("_") or "student"
+            slug, n = base, 1
+            while slug in used:
+                n += 1
+                slug = f"{base}_{n}"
+            used.add(slug)
+            out[name] = slug
+        return out
+
+
+    def iso_time(stamp):
+        """'12/11/2026 11:46 AM' (school time) -> '2026-12-11T11:46:00-05:00', or None."""
+        try:
+            when = datetime.strptime(stamp.strip(), "%m/%d/%Y %I:%M %p")
+        except (ValueError, AttributeError):
+            return None
+        try:
+            return when.replace(tzinfo=ZoneInfo(TIMEZONE)).isoformat()
+        except ZoneInfoNotFoundError:  # no tz database in the image: keep the site's own text
+            return None
+
+
+    def student_state(student, now):
+        rows = student["purchases"]
+        last = None
+        if rows:
+            r = rows[0]  # the site lists newest first
+            last = {"time": iso_time(r["date"]) or r["date"], "item": r["item"], "amount": r["amount"],
+                    "account": r["account"], "serving": r["serving"], "payment": r["payment"]}
+        return {"name": student["name"], "balance": student["balance"], "time": now,
+                "purchase_count": len(rows), "last_purchase": last}
+
+
+    def discovery(students_by_slug):
+        """Home Assistant MQTT discovery: one device per student, plus the sync's own health."""
+        if not DISCOVERY:
+            return []
+        out = []
+        for slug, student in students_by_slug.items():
+            topic = f"{TOPIC}/student/{slug}/state"
+            device = {"identifiers": [f"msb_{slug}"], "name": f"{student['name']} school lunch",
+                      "manufacturer": "MySchoolBucks"}
+            out.append((f"{DISCOVERY}/sensor/msb_{slug}/balance/config", json.dumps({
+                "name": "Lunch balance", "unique_id": f"msb_{slug}_balance", "device": device,
+                "state_topic": topic, "value_template": "{{ value_json.balance }}",
+                "unit_of_measurement": "USD", "device_class": "monetary", "state_class": "total"}), True))
+            out.append((f"{DISCOVERY}/sensor/msb_{slug}/last_purchase/config", json.dumps({
+                "name": "Last purchase", "unique_id": f"msb_{slug}_last_purchase", "device": device,
+                "state_topic": topic, "device_class": "timestamp",
+                "value_template": "{{ value_json.last_purchase.time if value_json.last_purchase else none }}",
+                "json_attributes_topic": topic,
+                "json_attributes_template": "{{ (value_json.last_purchase or {}) | tojson }}"}), True))
+        sync = {"identifiers": ["msb_sync"], "name": "MySchoolBucks sync", "manufacturer": "MySchoolBucks"}
+        out.append((f"{DISCOVERY}/binary_sensor/msb_sync/problem/config", json.dumps({
+            "name": "Sync problem", "unique_id": "msb_sync_problem", "device": sync,
+            "state_topic": f"{TOPIC}/status", "device_class": "problem",
+            "value_template": "{{ 'OFF' if value_json.ok else 'ON' }}",
+            "json_attributes_topic": f"{TOPIC}/status"}), True))
+        out.append((f"{DISCOVERY}/sensor/msb_sync/last_sync/config", json.dumps({
+            "name": "Last successful sync", "unique_id": "msb_sync_last_sync", "device": sync,
+            "state_topic": f"{TOPIC}/balances", "device_class": "timestamp",
+            "value_template": "{{ value_json.time | int | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false) }}"}), True))
+        return out
+
+
+    def messages_for(students, now):
+        by_slug = {slug: next(s for s in students if s["name"] == name)
+                   for name, slug in slugs([s["name"] for s in students]).items()}
+        out = discovery(by_slug)
+        for slug, s in by_slug.items():
+            out.append((f"{TOPIC}/student/{slug}/state", json.dumps(student_state(s, now)), True))
+        out += [
+            (f"{TOPIC}/balances", json.dumps({"time": now, "students": [
+                {"name": s["name"], "balance": s["balance"]} for s in students]}), True),
+            (f"{TOPIC}/purchases", json.dumps({"time": now, "students": [
+                {"name": s["name"], "purchases": s["purchases"]} for s in students]}), True),
+            status(True),
+        ]
+        return out
+
+
     # ---------------------------------------------------------------- the browser
 
     def sign_in(page):
@@ -299,7 +428,7 @@ data:
 
     def main():
         if not USER or not PASSWORD:
-            log("no login (secret myschoolbucks-login with keys username and password), nothing to do")
+            log("no login (secret msb-login with keys username and password), nothing to do")
             return 0
         try:
             students = run()
@@ -308,14 +437,7 @@ data:
         except Exception as e:  # a page changed, a timeout: the type is enough, never the page
             detail = f"failed at {type(e).__name__}"
         else:
-            now = int(time.time())
-            mqtt_publish([
-                (f"{TOPIC}/balances", json.dumps({"time": now, "students": [
-                    {"name": s["name"], "balance": s["balance"]} for s in students]}), True),
-                (f"{TOPIC}/purchases", json.dumps({"time": now, "students": [
-                    {"name": s["name"], "purchases": s["purchases"]} for s in students]}), True),
-                status(True),
-            ])
+            mqtt_publish(messages_for(students, int(time.time())))
             log(f"published balances and purchases for {len(students)} student(s)")
             return 0
         log("run failed:", detail)
@@ -351,8 +473,9 @@ apiVersion: batch/v1
 kind: CronJob
 metadata: {name: msb-sync, namespace: msb, labels: {app: msb-sync}}
 spec:
-  # Every six hours. Change it here, or run it now with the command at the top of this file.
-  schedule: "0 */6 * * *"
+  # Hourly from 10:00 to 17:00, Monday to Friday. Each run is a full sign-in with an emailed code,
+  # so don't go much faster. Run it now with the command at the top of this file.
+  schedule: "0 10-17 * * 1-5"
   timeZone: America/New_York
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1
