@@ -1,9 +1,20 @@
-# MySchoolBucks. For now this holds only the one-time sign-in code that mailwatch
-# (mailwatch.yaml) copies out of the MySchoolBucks "Multifactor Authentication" email into the
-# Secret "msb-otp", key "code". The Secret exists for about 20 minutes after each email and is then
-# deleted, so a missing Secret means no current code. Read it with:
-#   kubectl -n msb get secret msb-otp -o jsonpath='{.data.code}' | base64 -d
-# or mount it / read it from the pod that needs it (the pod must tolerate it being absent).
+# MySchoolBucks. Two things live here:
+#
+# 1. The one-time sign-in code that mailwatch (mailwatch.yaml) copies out of the MySchoolBucks
+#    "Multifactor Authentication" email into the Secret "msb-otp", key "code". The Secret exists for
+#    about 20 minutes after each email and is then deleted, so a missing Secret means no current code:
+#      kubectl -n msb get secret msb-otp -o jsonpath='{.data.code}' | base64 -d
+#
+# 2. msb-sync, a CronJob that signs in with a real Chromium, chooses "email me a code", waits for
+#    msb-otp, and publishes each student's balance and recent purchases to MQTT (Mosquitto), all
+#    retained: msb/balances, msb/purchases and msb/status ({"ok": false, "detail": ...} when a run
+#    fails). It only reads. It does nothing to get past the site's captcha; if the site refuses a
+#    sign-in the run stops and says so, and the next scheduled run tries again (never in a loop).
+#    Run it now:   kubectl -n msb create job --from=cronjob/msb-sync msb-sync-now
+#    Its log:      kubectl -n msb logs job/msb-sync-now
+#    The login is a Secret created by hand and never committed:
+#      kubectl -n msb create secret generic msb-login "--from-literal=username=<user>" "--from-literal=password=<password>"
+#    The page layout was read from a browser capture, so a site redesign shows up as ok: false.
 #
 # Any app that uses the code belongs in this file, in this namespace.
 apiVersion: v1
@@ -12,7 +23,7 @@ metadata:
   name: msb
   labels: {app: msb}
   annotations:
-    catalog.frostbit.in/purpose: MySchoolBucks helpers. Holds the current one-time sign-in code
+    catalog.frostbit.in/purpose: MySchoolBucks helpers. Holds the current one-time sign-in code and publishes meal balances to MQTT
 ---
 # What mailwatch may do here: nothing but its own Secret. (Creating cannot be limited by name;
 # reading, replacing and deleting can, and are.)
@@ -29,3 +40,361 @@ metadata: {name: mailwatch-otp, namespace: msb}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mailwatch-otp}
 subjects:
 - {kind: ServiceAccount, name: mailwatch, namespace: mailwatch}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: msb, labels: {app: msb-sync}}
+data:
+  msb_sync.py: |
+    """Signs in to MySchoolBucks in a real browser, reads the balances and recent purchases, and
+    publishes them to MQTT. It runs as a CronJob and exits when it is done.
+
+    The sign-in is done the way a person does it: fill in the form, choose "email me a code", and wait
+    for mailwatch to put the code in the Secret msb-otp. Nothing here tries to hide that it is a script
+    or to get past the captcha. If the site refuses the sign-in, the run stops, says so on
+    msb/status and tries again at the next run. It never retries in a loop.
+
+    Topics (all retained):
+      msb/status     {"ok": true|false, "detail": "...", "time": 1700000000}
+      msb/balances   {"time": ..., "students": [{"name": "...", "balance": 2.3}]}
+      msb/purchases  {"time": ..., "students": [{"name": "...", "purchases": [{...}]}]}
+    The username, password and code are never logged or published."""
+    import base64
+    import json
+    import os
+    import re
+    import socket
+    import ssl
+    import struct
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from html import unescape
+
+    BASE = "https://www.myschoolbucks.com"
+    USER = os.environ.get("MSB_USERNAME", "")
+    PASSWORD = os.environ.get("MSB_PASSWORD", "")
+    MQTT_HOST = os.environ.get("MQTT_HOST", "service.mosquito.svc.cluster.local")
+    MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+    MQTT_USER = os.environ.get("MQTT_USER", "")
+    MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
+    TOPIC = os.environ.get("TOPIC_PREFIX", "msb")
+    OTP_WAIT_SECONDS = int(os.environ.get("OTP_WAIT_SECONDS", "240"))
+    PURCHASES_PER_STUDENT = int(os.environ.get("PURCHASES_PER_STUDENT", "15"))
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    NAMESPACE = "msb"
+
+
+    def log(*args):
+        print(*args, flush=True)
+
+
+    class Stop(Exception):
+        """A run that cannot go on. The message is published as the status, so keep it free of secrets."""
+
+
+    # ---------------------------------------------------------------- reading the pages
+
+    def text(fragment):
+        return re.sub(r"\s+", " ", unescape(re.sub(r"(?s)<[^>]+>", " ", fragment))).strip()
+
+
+    def money(s):
+        """'$2.30' -> 2.3, '-$1.50' -> -1.5, None if there is no amount."""
+        m = re.search(r"(-?)\s*\$\s*(-?)([\d,]+\.\d\d)", s or "")
+        if not m:
+            return None
+        value = float(m.group(3).replace(",", ""))
+        return -value if (m.group(1) or m.group(2)) else value
+
+
+    def parse_balances(html):
+        """The Meal Accounts page: one row per student with a link carrying the household key."""
+        students = []
+        for chunk in re.split(r'(?=<div class="list-row)', html)[1:]:
+            name = re.search(r'aria-label="([^"]+)"', chunk)
+            key = re.search(r"householdKey=([A-Za-z0-9]+)", chunk)
+            bal = re.search(r"Balance</span>\s*([^<]*)<", chunk)
+            if name and key and bal and money(bal.group(1)) is not None:
+                students.append({"name": unescape(name.group(1)), "key": key.group(1), "balance": money(bal.group(1))})
+        return students
+
+
+    def parse_purchases(html):
+        """The purchase history fragment: one 'purchase-row' per line, newest first."""
+        wanted = {"date": "date-value", "account": "account-value", "item": "item-value",
+                  "serving": "serving-period-value", "payment": "payment-type-value", "amount": "amount-value"}
+        rows = []
+        for chunk in re.split(r'(?=<div class="row[^"]*purchase-row)', html)[1:]:
+            row = {}
+            for field, css in wanted.items():
+                m = re.search(r'class="' + css + r'[^"]*">(.*?)</div>\s*(?=<div class="|$)', chunk, re.S)
+                cell = re.findall(r'<span class="colNormal[^"]*">(.*?)</span>', m.group(1), re.S) if m else []
+                row[field] = text(cell[0]) if cell else ""
+            row["amount"] = money(row["amount"])
+            student = re.search(r'data-student="([^"]*)"', chunk)
+            row["student"] = unescape(student.group(1)) if student else ""
+            rows.append(row)
+        return rows
+
+
+    # ---------------------------------------------------------------- the one-time code
+
+    def k8s(method, path):
+        with open(f"{SA}/token") as f:
+            token = f.read()
+        req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
+                                     headers={"Authorization": f"Bearer {token}"})
+        ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+        with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+            return json.load(resp)
+
+
+    def current_code():
+        """The code in msb-otp, or None. The Secret is absent when there is no live code."""
+        try:
+            data = k8s("GET", f"/api/v1/namespaces/{NAMESPACE}/secrets/msb-otp")["data"]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        return base64.b64decode(data.get("code", "")).decode().strip() or None
+
+
+    def wait_for_new_code(before, seconds):
+        """A code that is not the one that was there before we asked for ours."""
+        end = time.time() + seconds
+        while time.time() < end:
+            code = current_code()
+            if code and code != before:
+                return code
+            time.sleep(3)
+        raise Stop("no new code arrived in time")
+
+
+    # ---------------------------------------------------------------- MQTT (just enough to publish)
+
+    def _varint(n):
+        out = bytearray()
+        while True:
+            byte, n = n % 128, n // 128
+            out.append(byte | (128 if n else 0))
+            if not n:
+                return bytes(out)
+
+
+    def _utf(s):
+        data = s.encode()
+        return struct.pack(">H", len(data)) + data
+
+
+    def _read(sock, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("broker closed the connection")
+            buf += chunk
+        return buf
+
+
+    def mqtt_publish(messages):
+        """messages: list of (topic, payload text, retain). QoS 1: waits for the broker's ack."""
+        with socket.create_connection((MQTT_HOST, MQTT_PORT), timeout=20) as sock:
+            flags = 0x02
+            vh = _utf("MQTT") + bytes([4])
+            if MQTT_USER:
+                flags |= 0x80 | (0x40 if MQTT_PASSWORD else 0)
+            vh += bytes([flags]) + struct.pack(">H", 30) + _utf(f"msb-sync-{os.getpid()}-{int(time.time())}")
+            if MQTT_USER:
+                vh += _utf(MQTT_USER) + (_utf(MQTT_PASSWORD) if MQTT_PASSWORD else b"")
+            sock.sendall(b"\x10" + _varint(len(vh)) + vh)
+            ack = _read(sock, 4)
+            if ack[0] != 0x20 or ack[3] != 0:
+                raise ConnectionError(f"broker refused the connection (code {ack[3]})")
+            for n, (topic, payload, retain) in enumerate(messages, 1):
+                data = _utf(topic) + struct.pack(">H", n) + payload.encode()
+                sock.sendall(bytes([0x32 | (1 if retain else 0)]) + _varint(len(data)) + data)
+                ack = _read(sock, 4)
+                if ack[0] != 0x40 or struct.unpack(">H", ack[2:4])[0] != n:
+                    raise ConnectionError("broker did not acknowledge the message")
+            sock.sendall(b"\xe0\x00")
+
+
+    def status(ok, detail=""):
+        return (f"{TOPIC}/status", json.dumps({"ok": ok, "detail": detail, "time": int(time.time())}), True)
+
+
+    # ---------------------------------------------------------------- the browser
+
+    def sign_in(page):
+        """Returns once a signed-in MySchoolBucks page is showing."""
+        page.goto(BASE + "/ver2/user/getuseraccount", wait_until="domcontentloaded")
+        page.wait_for_selector("#username, #msbSessionToken", state="attached", timeout=45000)
+        if page.query_selector("#msbSessionToken"):
+            return
+        log("sign-in: entering the credentials")
+        page.fill("#username", USER)
+        page.fill("#password", PASSWORD)
+        page.click("#login")
+
+        # Next is either the choice of how to get a code, the code box itself, or the site again.
+        page.wait_for_selector("#email.mfaSelection, #otpCode, #msbSessionToken, #input-error, .alert-error",
+                               state="attached", timeout=60000)
+        if page.query_selector("#email.mfaSelection"):
+            before = current_code()
+            log("sign-in: asking for a code by email")
+            page.click("#email.mfaSelection")
+            page.wait_for_selector("#otpCode", state="attached", timeout=30000)
+            code = wait_for_new_code(before, OTP_WAIT_SECONDS)
+            log("sign-in: got a code")
+            page.fill("#otpCode", code)
+            page.click("#verifyButton")
+        elif page.query_selector("#otpCode"):
+            raise Stop("the site asked for a code without offering email")
+        page.wait_for_selector("#msbSessionToken", state="attached", timeout=60000)
+
+
+    def fetch_fragment(page, path, params):
+        """POSTs the way the site's own scripts do: with the session token it put on the page."""
+        return page.evaluate(
+            """async ([url, token]) => {
+                const r = await fetch(url, {method: 'POST', credentials: 'same-origin',
+                  headers: {'sessiontoken': token, 'x-requested-with': 'XMLHttpRequest'}});
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return await r.text();
+            }""",
+            [BASE + path + "?" + params, page.input_value("#msbSessionToken")])
+
+
+    def collect(page):
+        page.goto(BASE + "/ver2/studentaccounts/listbalances", wait_until="domcontentloaded")
+        page.wait_for_selector("#msbSessionToken", state="attached", timeout=45000)
+        students = parse_balances(page.content())
+        if not students:
+            raise Stop("signed in, but found no students on the balances page")
+        out = []
+        for s in students:
+            rows = parse_purchases(fetch_fragment(
+                page, "/ver2/purchases/getstudentpurchasehistory", f"householdKey={s['key']}&view=all"))
+            out.append({"name": s["name"], "balance": s["balance"], "purchases": rows[:PURCHASES_PER_STUDENT]})
+        return out
+
+
+    def run():
+        from playwright.sync_api import sync_playwright  # only here, so the parsers can be tested without it
+        with sync_playwright() as p:
+            # A real, headed Chromium (the pod runs it under a virtual display), with a fresh profile.
+            browser = p.chromium.launch(headless=False)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US",
+                                              timezone_id=os.environ.get("TZ", "America/New_York"))
+                page = context.new_page()
+                sign_in(page)
+                return collect(page)
+            finally:
+                browser.close()
+
+
+    def main():
+        if not USER or not PASSWORD:
+            log("no login (secret msb-login with keys username and password), nothing to do")
+            return 0
+        try:
+            students = run()
+        except Stop as e:
+            detail = str(e)
+        except Exception as e:  # a page changed, a timeout: the type is enough, never the page
+            detail = f"failed at {type(e).__name__}"
+        else:
+            now = int(time.time())
+            mqtt_publish([
+                (f"{TOPIC}/balances", json.dumps({"time": now, "students": [
+                    {"name": s["name"], "balance": s["balance"]} for s in students]}), True),
+                (f"{TOPIC}/purchases", json.dumps({"time": now, "students": [
+                    {"name": s["name"], "purchases": s["purchases"]} for s in students]}), True),
+                status(True),
+            ])
+            log(f"published balances and purchases for {len(students)} student(s)")
+            return 0
+        log("run failed:", detail)
+        try:
+            mqtt_publish([status(False, detail)])
+        except Exception as e:
+            log("status publish failed:", type(e).__name__)
+        return 1
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: msb-sync, namespace: msb}
+---
+# All msb-sync may do with the cluster: read the one-time code.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: msb-sync, namespace: msb}
+rules:
+- {apiGroups: [""], resources: [secrets], resourceNames: [msb-otp], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: msb-sync, namespace: msb}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: msb-sync}
+subjects:
+- {kind: ServiceAccount, name: msb-sync, namespace: msb}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: msb-sync, namespace: msb, labels: {app: msb-sync}}
+spec:
+  # Every six hours. Change it here, or run it now with the command at the top of this file.
+  schedule: "0 */6 * * *"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # One try per run: a failed sign-in is never repeated in a loop.
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata: {labels: {app: msb-sync}}
+        spec:
+          serviceAccountName: msb-sync
+          restartPolicy: Never
+          # pwuser (1000) is the user the Playwright image is built for.
+          securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+          containers:
+          - name: msb-sync
+            image: mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
+            # A headed Chromium needs a display; Xvfb is a virtual one.
+            command: [xvfb-run, -a, python, -B, -u, /code/msb_sync.py]
+            env:
+            - {name: TZ, value: America/New_York}
+            - {name: HOME, value: /tmp}
+            - {name: MQTT_HOST, value: service.mosquito.svc.cluster.local}
+            - {name: TOPIC_PREFIX, value: msb}
+            - name: MSB_USERNAME
+              valueFrom: {secretKeyRef: {name: msb-login, key: username, optional: true}}
+            - name: MSB_PASSWORD
+              valueFrom: {secretKeyRef: {name: msb-login, key: password, optional: true}}
+            - name: MQTT_USER
+              valueFrom: {secretKeyRef: {name: mqtt, key: user, optional: true}}
+            - name: MQTT_PASSWORD
+              valueFrom: {secretKeyRef: {name: mqtt, key: password, optional: true}}
+            securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+            resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
+            volumeMounts:
+            - {name: code, mountPath: /code, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+          volumes:
+          - {name: code, configMap: {name: code}}
+          - {name: tmp, emptyDir: {}}
+          - {name: shm, emptyDir: {medium: Memory, sizeLimit: 512Mi}}
