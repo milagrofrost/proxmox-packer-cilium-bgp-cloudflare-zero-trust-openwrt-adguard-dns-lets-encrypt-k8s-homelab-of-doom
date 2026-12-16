@@ -247,6 +247,7 @@ def main():
                 found += image_findings(source, doc)
             if deployed:
                 found += app_findings(source, doc, manual_sync)
+            if deployed or source == "argocd/install":
                 published.update({host: source for host in hostnames(doc)})
 
     rules = yaml.safe_load((ROOT / ".github/validate/rules.yaml").read_text(encoding="utf-8"))
