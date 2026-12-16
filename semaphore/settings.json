@@ -19,6 +19,10 @@
       "type": "string"
     },
     {
+      "name": "TF_VAR_cloudflare_api_token - b9rcgv18hi",
+      "type": "string"
+    },
+    {
       "name": "TF_VAR_proxmox_api_token_secret",
       "type": "string"
     },
@@ -43,13 +47,19 @@
       "contents": "default"
     },
     {
-      "name": "default - mx0kacrkok",
+      "name": "default - 9t8wbz07jo",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - stts4o3ly2",
+      "name": "default - sd9b3vormt",
+      "type": "terraform-workspace",
+      "key": null,
+      "contents": "default"
+    },
+    {
+      "name": "default - x4fwaax106",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
@@ -69,11 +79,14 @@
   ],
   "variable_groups": [
     {
+      "name": "cloudflare-apply",
+      "variables": {}
+    },
+    {
       "name": "cloudflare-drift",
       "variables": {
         "ACCESS_EXTRA_POLICIES": "<set in Semaphore>",
         "TF_CLI_ARGS_init": "-backend-config=path=/var/lib/semaphore/tfstate/cloudflare.tfstate",
-        "TF_CLI_ARGS_plan": "-detailed-exitcode",
         "TF_VAR_cloudflare_account_id": "<set in Semaphore>",
         "TF_VAR_cloudflare_zone": "<set in Semaphore>"
       }
@@ -103,6 +116,34 @@
     }
   ],
   "templates": [
+    {
+      "name": "Cloudflare Access Terraform",
+      "app": "terraform",
+      "playbook": "4-zero-trust/terraform",
+      "repository": "homelab-k8s",
+      "inventory": "default - sd9b3vormt",
+      "variable_groups": [
+        "cloudflare-drift",
+        "cloudflare-apply"
+      ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Cloudflare Access drift check",
+      "app": "terraform",
+      "playbook": "4-zero-trust/terraform",
+      "repository": "homelab-k8s",
+      "inventory": "default - 9t8wbz07jo",
+      "variable_groups": [
+        "drift-check",
+        "cloudflare-drift"
+      ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
     {
       "name": "Cloudflare access config check",
       "app": "python",
@@ -186,7 +227,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - stts4o3ly2",
+      "inventory": "default - x4fwaax106",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
