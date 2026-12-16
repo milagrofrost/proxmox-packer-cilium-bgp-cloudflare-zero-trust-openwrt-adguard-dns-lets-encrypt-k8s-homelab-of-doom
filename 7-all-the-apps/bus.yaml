@@ -1,0 +1,292 @@
+# My Ride K-12 school bus -> MQTT -> Home Assistant. DRAFT v1 (discovery run: listens to the live bus feed and logs it).
+# Written 2026-12-16 from the HA repo (ha/bus-sync.yaml), NOT applied anywhere yet. Same shape as msb.yaml: a namespace, a
+# ConfigMap with the script, a CronJob.
+#
+# How the site works (read from the web app, 2026-12-16, nothing secret read):
+#   sign-in   AWS Cognito, user pool us-east-1_sfRczsC0e, public app client 3c5382gsq7g13djnejo98p2d98, email + password,
+#             no captcha, no MFA prompt seen. This script tries the plain USER_PASSWORD_AUTH flow first. If Cognito
+#             says that flow is not enabled for the client, the run stops with that error name, and v2 will drive
+#             Chromium through the login page the way msb-sync does.
+#   live bus  SignalR hub  https://myridek12.tylerapi.com/livevehiclehub?x-tenant-id=<district id>
+#             (district = Greater Clark County Schools, id 048e3e60-25c9-43d4-9885-223cb07d38e9). The page lists the
+#             student on run "2715 UES PM" with pickup/dropoff times.
+#   UNKNOWN   the message names and fields the hub sends, and whether the client must "subscribe" first. That is why
+#             v1 only listens and logs every frame (type, target, first 1500 chars of the arguments) and publishes the
+#             last few to MQTT. Run it once while the bus is moving, read the log, then v2 gets real sensors.
+#
+# Window: the morning pickup is 08:00-08:30, so the job starts 07:55 and listens 40 minutes (until 08:35). Weekdays only.
+#
+# Create the login by hand (never committed), same as myschoolbucks-login:
+#   kubectl -n bus create secret generic myridek12-login "--from-literal=username=<email>" "--from-literal=password=<password>"
+# Run it now (any time; it listens for 40 minutes, stop it early with: kubectl -n bus delete job bus-sync-now):
+#   kubectl -n bus create job --from=cronjob/bus-sync bus-sync-now
+# Its log:  kubectl -n bus logs -f job/bus-sync-now
+#
+# MQTT (no broker credentials, on purpose), all retained except raw:
+#   bus/status      {"ok": true|false, "detail": "...", "time": 1700000000}
+#   bus/last        the newest hub message {"time", "target", "arguments"}
+#   bus/raw         every hub message, not retained (for watching with an MQTT client)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bus
+  labels: {app: bus}
+  annotations:
+    catalog.frostbit.in/purpose: Listens to the My Ride K-12 live bus feed and publishes the morning bus to MQTT
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: bus, labels: {app: bus-sync}}
+data:
+  bus_sync.py: |
+    """Signs in to My Ride K-12 (AWS Cognito), connects to the live vehicle SignalR hub and publishes what it
+    pushes to MQTT. Runs as a CronJob for a fixed window and exits. v1: listen and log, to learn the message format.
+    The username, password and tokens are never logged or published. One try per run, never a retry loop."""
+    import json
+    import os
+    import socket
+    import struct
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+
+    USER = os.environ.get("BUS_USERNAME", "")
+    PASSWORD = os.environ.get("BUS_PASSWORD", "")
+    CLIENT_ID = os.environ.get("COGNITO_CLIENT_ID", "3c5382gsq7g13djnejo98p2d98")
+    REGION = os.environ.get("COGNITO_REGION", "us-east-1")
+    API = os.environ.get("API", "https://myridek12.tylerapi.com").rstrip("/")
+    TENANT = os.environ.get("TENANT_ID", "048e3e60-25c9-43d4-9885-223cb07d38e9")
+    MQTT_HOST = os.environ.get("MQTT_HOST", "service.mosquito.svc.cluster.local")
+    MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+    TOPIC = os.environ.get("TOPIC_PREFIX", "bus")
+    LISTEN_SECONDS = int(os.environ.get("LISTEN_SECONDS", "2400"))
+    RS = "\x1e"  # SignalR JSON record separator
+
+
+    def log(*args):
+        print(*args, flush=True)
+
+
+    class Stop(Exception):
+        """A run that cannot go on. The message is published as the status, so keep it free of secrets."""
+
+
+    # ---------------------------------------------------------------- MQTT (just enough to publish, no auth)
+
+    def _varint(n):
+        out = bytearray()
+        while True:
+            byte, n = n % 128, n // 128
+            out.append(byte | (128 if n else 0))
+            if not n:
+                return bytes(out)
+
+
+    def _utf(s):
+        data = s.encode()
+        return struct.pack(">H", len(data)) + data
+
+
+    def _read(sock, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("broker closed the connection")
+            buf += chunk
+        return buf
+
+
+    def mqtt_publish(messages):
+        """messages: list of (topic, payload text, retain). QoS 1: waits for the broker's ack."""
+        with socket.create_connection((MQTT_HOST, MQTT_PORT), timeout=20) as sock:
+            vh = _utf("MQTT") + bytes([4, 0x02]) + struct.pack(">H", 30) + _utf(f"bus-sync-{os.getpid()}-{int(time.time()*1000)}")
+            sock.sendall(b"\x10" + _varint(len(vh)) + vh)
+            ack = _read(sock, 4)
+            if ack[0] != 0x20 or ack[3] != 0:
+                raise ConnectionError(f"broker refused the connection (code {ack[3]})")
+            for n, (topic, payload, retain) in enumerate(messages, 1):
+                data = _utf(topic) + struct.pack(">H", n) + payload.encode()
+                sock.sendall(bytes([0x32 | (1 if retain else 0)]) + _varint(len(data)) + data)
+                ack = _read(sock, 4)
+                if ack[0] != 0x40 or struct.unpack(">H", ack[2:4])[0] != n:
+                    raise ConnectionError("broker did not acknowledge the message")
+            sock.sendall(b"\xe0\x00")
+
+
+    def status(ok, detail=""):
+        return (f"{TOPIC}/status", json.dumps({"ok": ok, "detail": detail, "time": int(time.time())}), True)
+
+
+    def discovery():
+        return [("homeassistant/binary_sensor/bus_sync/problem/config", json.dumps({
+            "name": "Sync problem", "unique_id": "bus_sync_problem",
+            "device": {"identifiers": ["bus_sync"], "name": "School bus sync", "manufacturer": "My Ride K-12"},
+            "state_topic": f"{TOPIC}/status", "device_class": "problem",
+            "value_template": "{{ 'OFF' if value_json.ok else 'ON' }}",
+            "json_attributes_topic": f"{TOPIC}/status"}), True)]
+
+
+    # ---------------------------------------------------------------- sign-in
+
+    def post_json(url, body, headers, timeout=20):
+        req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else b"",
+                                     headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            try:
+                kind = json.loads(raw).get("__type", "")
+            except ValueError:
+                kind = ""
+            raise Stop(f"{url.split('?')[0].split('/')[2]} answered HTTP {e.code} {kind}".strip())
+
+
+    def sign_in():
+        """Cognito USER_PASSWORD_AUTH with the public app client. Returns the access token."""
+        out = post_json(f"https://cognito-idp.{REGION}.amazonaws.com/", {
+            "AuthFlow": "USER_PASSWORD_AUTH", "ClientId": CLIENT_ID,
+            "AuthParameters": {"USERNAME": USER, "PASSWORD": PASSWORD}},
+            {"Content-Type": "application/x-amz-json-1.1",
+             "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth"})
+        if out.get("ChallengeName"):
+            raise Stop(f"Cognito asked for a challenge: {out['ChallengeName']}")
+        token = (out.get("AuthenticationResult") or {}).get("AccessToken")
+        if not token:
+            raise Stop("Cognito gave no access token")
+        log("sign-in: ok")
+        return token
+
+
+    # ---------------------------------------------------------------- the hub
+
+    def listen(token):
+        from websocket import WebSocketTimeoutException, create_connection  # websocket-client, pip-installed into /tmp
+        auth = {"Authorization": f"Bearer {token}", "x-tenant-id": TENANT}
+        neg = post_json(f"{API}/livevehiclehub/negotiate?x-tenant-id={TENANT}&negotiateVersion=1", None, auth)
+        log("negotiate: transports", [t.get("transport") for t in neg.get("availableTransports", [])])
+        conn = neg.get("connectionToken") or neg.get("connectionId")
+        if not conn:
+            raise Stop("hub negotiate gave no connection id")
+        url = (API.replace("https://", "wss://") +
+               f"/livevehiclehub?x-tenant-id={TENANT}&id={conn}&access_token={token}")
+        ws = create_connection(url, header=[f"x-tenant-id: {TENANT}"], timeout=20)
+        ws.send(json.dumps({"protocol": "json", "version": 1}) + RS)
+        log("hub: connected, listening for", LISTEN_SECONDS, "seconds")
+        end, last_ping, seen = time.time() + LISTEN_SECONDS, 0.0, 0
+        buf = ""
+        mqtt_publish(discovery() + [status(True, "listening")])
+        while time.time() < end:
+            if time.time() - last_ping > 15:
+                ws.send(json.dumps({"type": 6}) + RS)
+                last_ping = time.time()
+            try:
+                chunk = ws.recv()
+            except WebSocketTimeoutException:
+                continue
+            if not chunk:
+                raise Stop("hub closed the connection")
+            buf += chunk if isinstance(chunk, str) else chunk.decode("utf-8", "replace")
+            while RS in buf:
+                frame, buf = buf.split(RS, 1)
+                if not frame:
+                    continue
+                try:
+                    msg = json.loads(frame)
+                except ValueError:
+                    log("hub: non-JSON frame", frame[:200])
+                    continue
+                kind = msg.get("type")
+                if kind == 6:  # server ping
+                    continue
+                if kind == 7:
+                    raise Stop(f"hub closed: {str(msg.get('error', ''))[:120]}")
+                if not msg:  # {} = handshake accepted
+                    log("hub: handshake ok")
+                    continue
+                seen += 1
+                text = json.dumps(msg)
+                log(f"hub frame #{seen}: type={kind} target={msg.get('target')} {text[:1500]}")
+                body = json.dumps({"time": int(time.time()), "target": msg.get("target"),
+                                   "arguments": msg.get("arguments", msg)})
+                mqtt_publish([(f"{TOPIC}/raw", body, False), (f"{TOPIC}/last", body, True)])
+        log(f"hub: window over, {seen} message(s) seen")
+        if seen == 0:
+            log("hub: nothing was pushed. Either no bus is live, or the hub needs a subscribe call first.")
+
+
+    def main():
+        if not USER or not PASSWORD:
+            log("no login (secret myridek12-login with keys username and password), nothing to do")
+            return 0
+        try:
+            listen(sign_in())
+            mqtt_publish([status(True, "window finished")])
+            return 0
+        except Stop as e:
+            detail = str(e)
+        except Exception as e:  # a timeout, a layout change: the type is enough, never a URL (it holds the token)
+            detail = f"failed at {type(e).__name__}"
+        log("run failed:", detail)
+        try:
+            mqtt_publish([status(False, detail)])
+        except Exception as e:
+            log("status publish failed:", type(e).__name__)
+        return 1
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: bus-sync, namespace: bus, labels: {app: bus-sync}}
+spec:
+  # 07:55 Monday to Friday; the script listens 40 minutes, so until 08:35 (pickup is 08:00-08:30).
+  schedule: "55 7 * * 1-5"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 2700
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata: {labels: {app: bus-sync}}
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+          containers:
+          - name: bus-sync
+            image: python:3.12-slim
+            command:
+            - sh
+            - -c
+            - |
+              set -e
+              pip install -q --no-cache-dir --disable-pip-version-check --target /tmp/pylib websocket-client
+              export PYTHONPATH=/tmp/pylib
+              exec python -B -u /code/bus_sync.py
+            env:
+            - {name: TZ, value: America/New_York}
+            - {name: HOME, value: /tmp}
+            - {name: MQTT_HOST, value: service.mosquito.svc.cluster.local}
+            - {name: TOPIC_PREFIX, value: bus}
+            - {name: LISTEN_SECONDS, value: "2400"}
+            - name: BUS_USERNAME
+              valueFrom: {secretKeyRef: {name: myridek12-login, key: username, optional: true}}
+            - name: BUS_PASSWORD
+              valueFrom: {secretKeyRef: {name: myridek12-login, key: password, optional: true}}
+            securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+            resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+            volumeMounts:
+            - {name: code, mountPath: /code, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          volumes:
+          - {name: code, configMap: {name: code}}
+          - {name: tmp, emptyDir: {}}
