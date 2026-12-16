@@ -26,7 +26,7 @@ terraform apply
 - **`cloudflare_zero_trust_access_group`:** the group of allowed emails.
 - **`cloudflare_zero_trust_access_application`:** one application for `*.<your domain>`, with a 24 hour session.
 - **`cloudflare_zero_trust_access_policy`:** allows that group into the application.
-- **A second application, for `argocd.<your domain>/api/webhook`,** with a bypass policy, so GitHub can tell
+- **A second application, for `argocd.<your domain>/api/webhook`,** with a bypass policy for GitHub's webhook addresses, so GitHub can tell
   Argo CD about a push. Argo CD checks the webhook's secret itself. Leave it out if you don't use webhooks.
 - A lookup of your zone (`cloudflare_zones`), which creates nothing.
 
