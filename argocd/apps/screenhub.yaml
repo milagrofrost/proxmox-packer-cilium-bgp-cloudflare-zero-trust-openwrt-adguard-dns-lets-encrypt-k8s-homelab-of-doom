@@ -1,0 +1,29 @@
+# Screen Hub. Its code and manifests live in their own repo, so it is not one of the files
+# in 7-all-the-apps (see 7-all-the-apps/screenhub/README.md). Argo CD builds the kustomization there,
+# the same thing `kubectl apply -k` did by hand.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: screenhub
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/milagrofrost/screen-hub.git
+    targetRevision: main
+    path: .
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: screenhub
+  # The Secrets in that repo are placeholders (the OpenAI key is created by hand). Never compare or
+  # overwrite the live contents.
+  ignoreDifferences:
+  - kind: Secret
+    jsonPointers:
+    - /data
+  syncPolicy:
+    # Manual to start with: press Sync after checking the diff. Once the first sync shows nothing
+    # unexpected, add `automated: {prune: false, selfHeal: false}` like the apps in apps.yaml.
+    # Nothing is ever pruned.
+    syncOptions:
+    - RespectIgnoreDifferences=true
