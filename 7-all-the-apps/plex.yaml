@@ -122,6 +122,9 @@ metadata:
   namespace: plex
 spec:
   replicas: 1
+  # A new version may migrate its data before it answers. Argo CD calls the app Degraded if it
+  # isn't ready in this time, so give it longer than the 10 minute default.
+  progressDeadlineSeconds: 1800
   # Stop the old pod first, so two copies never share the same files.
   strategy:
     type: Recreate
@@ -160,6 +163,20 @@ spec:
           protocol: TCP
         - containerPort: 8324
           protocol: TCP
+        # /identity answers without a sign-in. The front page returns 401.
+        startupProbe:
+          httpGet:
+            path: /identity
+            port: 32400
+          periodSeconds: 10
+          failureThreshold: 90   # up to 15 minutes to start or migrate; only then is the pod restarted
+        readinessProbe:
+          httpGet:
+            path: /identity
+            port: 32400
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         volumeMounts:
         - mountPath: /config
           name: persist
