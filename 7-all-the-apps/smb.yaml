@@ -81,6 +81,57 @@ spec:
 ---
 
 
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: smb
+  name: smb-conf
+  namespace: smb
+data:
+  smb.conf: |
+    [global]
+       workgroup = MYGROUP
+       server string = Samba Server
+       server role = standalone server
+       # Don't let someone with no login list the shares.
+       restrict anonymous = 2
+       server min protocol = SMB2_10
+       server max protocol = SMB3
+       load printers = no
+       printing = bsd
+       printcap name = /dev/null
+       disable spoolss = yes
+       strict locking = no
+       aio read size = 0
+       aio write size = 0
+       follow symlinks = yes
+       vfs objects = catia fruit recycle streams_xattr
+       recycle:keeptree = yes
+       recycle:maxsize = 0
+       recycle:repository = .deleted
+       recycle:versions = yes
+       fruit:delete_empty_adfiles = yes
+       fruit:veto_appledouble = no
+       fruit:wipe_intentionally_left_blank_rfork = yes
+
+    [share]
+       path = /share
+       browsable = yes
+       read only = no
+       guest ok = no
+       valid users = frost
+       # Files on the NFS share belong to uid 100, gid 101. In this image that is the system account klogd.
+       force user = klogd
+       force group = klogd
+       create mask = 0664
+       force create mode = 0664
+       directory mask = 0775
+       force directory mode = 0775
+       veto files = /.apdisk/.DS_Store/.TemporaryItems/.Trashes/desktop.ini/ehthumbs.db/Network Trash Folder/Temporary Items/Thumbs.db/
+---
+
+
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -102,18 +153,31 @@ spec:
         app: smb
     spec:
       containers:
-      - image: docker.io/dperson/samba@sha256:66088b78a19810dd1457a8f39340e95e663c728083efa5fe7dc0d40b2478e869
+      - image: docker.io/dockurr/samba:4.23.10@sha256:2a0452a12b7a244a22f18d0f233101bb8d4952b5500ae263905e3b9dad3bf2ae
         name: container
-        args: ["-u", "frost;frost", "-s", "share;/share/;yes;no;no;all;none", "-s", "pxe;/share/apps/pxe/images"]
         ports:
           - containerPort: 139
           - containerPort: 445
+        readinessProbe:
+          tcpSocket: {port: 445}
+          periodSeconds: 10
+        livenessProbe:
+          tcpSocket: {port: 445}
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          failureThreshold: 3
         volumeMounts:
         - mountPath: /share
           name: persist
           readOnly: false
+        - {name: conf, mountPath: /etc/samba/smb.conf, subPath: smb.conf}
+        # The login (user:uid:group:gid:password) lives in the smb-users Secret, created by hand and never
+        # committed. It is not optional on purpose: without it the pod waits instead of starting with a
+        # default login.
+        - {name: users, mountPath: /etc/samba/users.conf, subPath: users.conf}
       volumes:
       - name: persist
         persistentVolumeClaim:
           claimName: nfs
----
+      - {name: conf, configMap: {name: smb-conf}}
+      - {name: users, secret: {secretName: smb-users}}

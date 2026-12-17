@@ -19,6 +19,16 @@ Entry format:
 
 ---
 
+### D12: Samba replaced, keeping the same login and sharing all of /nfsshare (2026-12-17)
+- Rule: apply-by-hand
+- Decided by: owner (told the agent to replace it, keep the login, use Kubernetes secrets, and share all of nfsshare)
+- What: `dperson/samba` (2021, no version tag) is replaced by `dockurr/samba` 4.23.10 with a digest. The login stays
+  the same but now comes from the `smb-users` Secret, created by hand and never committed. The share is still all of
+  `/nfsshare`, read-write. The empty `pxe` guest share is gone.
+- Why: The old image was unmaintained and could not be tracked by Renovate. The agent had advised retiring it, or at
+  least narrowing the share, and noted the password is the same as the username; the owner chose to keep both.
+- Rule written: no. The old password stays in git history, so only changing the login would remove it.
+
 ### D11: Docs follow the cluster, not the other way round (2026-12-17)
 - Rule: change-the-rules
 - Decided by: owner
