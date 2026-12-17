@@ -1,0 +1,66 @@
+# Argo CD notifications: tell Home Assistant, which sends it on to Telegram, when an app is upgraded,
+# is unhealthy, fails to sync, or has a change waiting for a manual Sync.
+# The webhook address (it holds Home Assistant's secret webhook id) is not in this repo: it comes from the
+# `homeass-webhook-url` key of the `argocd-notifications-secret` Secret. See argocd/README.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-notifications-cm
+data:
+  service.webhook.homeass: |
+    url: $homeass-webhook-url
+    headers:
+    - name: Content-Type
+      value: application/json
+
+  # Home Assistant reads trigger.json.title and trigger.json.message.
+  template.app-upgraded: |
+    webhook:
+      homeass:
+        method: POST
+        body: |
+          {"title": "{{.app.metadata.name}} updated", "message": "Applied and healthy: {{range $i, $e := .app.status.summary.images}}{{if $i}}, {{end}}{{regexReplaceAll "@sha256:[0-9a-f]+" $e ""}}{{end}}"}
+  template.app-degraded: |
+    webhook:
+      homeass:
+        method: POST
+        body: |
+          {"title": "{{.app.metadata.name}} is not healthy", "message": "Degraded. If this followed an upgrade, revert the pull request and see RESTORE.md. {{.context.argocdUrl}}/applications/{{.app.metadata.name}}"}
+  template.app-sync-failed: |
+    webhook:
+      homeass:
+        method: POST
+        body: |
+          {"title": "{{.app.metadata.name}} sync failed", "message": {{.app.status.operationState.message | toJson}}}
+  template.app-waiting-for-sync: |
+    webhook:
+      homeass:
+        method: POST
+        body: |
+          {"title": "{{.app.metadata.name}} waits for Sync", "message": "A change is merged. Back up first (see UPDATES.md), then press Sync. {{.context.argocdUrl}}/applications/{{.app.metadata.name}}"}
+
+  # Only a sync that finished in the last 30 minutes counts, so switching notifications on does not
+  # announce every app that was already running.
+  trigger.on-upgraded: |
+    - when: app.status.operationState != nil and app.status.operationState.phase in ['Succeeded'] and app.status.health.status == 'Healthy' and time.Now().Sub(time.Parse(app.status.operationState.finishedAt)).Minutes() < 30
+      oncePer: app.status.operationState.syncResult.revision
+      send: [app-upgraded]
+  trigger.on-degraded: |
+    - when: app.status.health.status == 'Degraded'
+      send: [app-degraded]
+  trigger.on-sync-failed: |
+    - when: app.status.operationState != nil and app.status.operationState.phase in ['Error', 'Failed']
+      send: [app-sync-failed]
+  # The apps that wait for Sync (see argocd/apps/apps.yaml). Keep this list in step with it.
+  trigger.on-waiting-for-sync: |
+    - when: app.metadata.name in ['homeass', 'mybibliotheca', 'mybibliotheca-db', 'plex'] and app.status.sync.status == 'OutOfSync'
+      send: [app-waiting-for-sync]
+
+  subscriptions: |
+    - recipients:
+      - webhook:homeass
+      triggers:
+      - on-upgraded
+      - on-degraded
+      - on-sync-failed
+      - on-waiting-for-sync

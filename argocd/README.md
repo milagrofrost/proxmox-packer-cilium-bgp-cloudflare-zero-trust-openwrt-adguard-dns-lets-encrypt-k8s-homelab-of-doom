@@ -55,7 +55,37 @@ against `https://api.github.com/meta` (the `hooks` entry).
 
 3. Under Recent Deliveries, a green tick means it got through. Merge something and the app refreshes in seconds.
 
-Single sign-on (`dex`) and notifications are switched off to save memory.
+Single sign-on (`dex`) is switched off to save memory.
+
+## Notifications
+
+Argo CD's notifications controller calls a Home Assistant webhook, and Home Assistant sends the message on to
+Telegram. You get a message when an app is **upgraded and healthy**, **not healthy**, **fails to sync**, or has a
+change **waiting for a manual Sync** (`homeass`, `mybibliotheca`, `mybibliotheca-db`, `plex`). The rules are in
+[install/notifications-cm.yaml](install/notifications-cm.yaml). Two things sit **outside this repo**:
+
+1. **The Home Assistant automation.** Copy [notifications-homeass-automation.yaml](notifications-homeass-automation.yaml)
+   into Home Assistant, with a new secret `WEBHOOK_ID` (`openssl rand -hex 24`) and your Telegram notify entity.
+2. **The address Argo CD calls**, which holds that id, so it stays out of git:
+
+       kubectl -n argocd patch secret argocd-notifications-secret --type merge \
+         -p '{"stringData":{"homeass-webhook-url":"http://service.homeass.svc.cluster.local:8123/api/webhook/WEBHOOK_ID"}}'
+       kubectl -n argocd rollout restart deploy argocd-notifications-controller
+
+To check it, send a test notice (the first line is the template, then an app) and look at the controller log if
+nothing arrives:
+
+    kubectl -n argocd exec deploy/argocd-notifications-controller -- \
+      argocd admin notifications template notify app-degraded gatus --recipient webhook:homeass
+    kubectl -n argocd logs deploy/argocd-notifications-controller
+
+Things to know:
+
+- **If Home Assistant is down, nothing arrives**, including about Home Assistant. `homeass` waits for a manual Sync, so
+  you are there when it is upgraded, but a crash later goes unannounced. The daily health report still lists it.
+- Only a sync that finished in the last 30 minutes counts as an upgrade, so switching this on doesn't announce
+  every app. After a restart of the controller, an app that is still unhealthy or waiting for Sync is announced again.
+- Keep the app list in `on-waiting-for-sync` in step with the manual list in [apps/apps.yaml](apps/apps.yaml).
 
 ## Install or upgrade
 
