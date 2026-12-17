@@ -24,6 +24,25 @@ To run it yourself, with helm, kustomize, kubeconform and PyYAML installed:
 
 After a Kubernetes upgrade, change `KUBERNETES` in [validate.py](.github/validate/validate.py).
 
+## Upgrade check
+
+A second check, [Upgrade check](.github/workflows/upgrade-check.yml), runs on pull requests that change an
+image version. It posts one comment with what it found and fails when something looks risky:
+
+- **Release notes.** It reads the upstream releases between the old and new version (where they live is
+  listed in [sources.json](.github/upgrade-check/sources.json)) and looks for breaking-change wording such as
+  "BREAKING", "migration required" or "before upgrading". A new major version also counts, except for
+  apps numbered by date. Images that are not in `sources.json` (postgres, python, plex, ...) get no note scan.
+- **Vulnerabilities.** Trivy scans the old and the new image and reports CRITICAL or HIGH findings that have
+  a fix and are new in the new image. If the scan can't run, the change is held too.
+
+Renovate won't merge a pull request with a failing check, so a risky tier 1 or 2 upgrade waits for you. To let
+one through, read the comment and add the `upgrade-check-ok` label. It only reads the notes and scans; it
+can't tell whether a breaking change affects your setup, so a held upgrade is a prompt to look, not a verdict.
+Weak wording ("removed", "deprecated", "migrated") is not enough to hold anything.
+
+To try it on an existing pull request, run the workflow by hand with the pull request's number.
+
 ## Which apps wait for Sync
 
 | App | Why | Before pressing Sync |
