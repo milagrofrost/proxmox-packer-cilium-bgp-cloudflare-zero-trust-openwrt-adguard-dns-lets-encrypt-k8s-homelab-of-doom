@@ -92,9 +92,11 @@ already from after it).
     # stop the app, keep Postgres up
     kubectl -n mybibliotheca scale deploy/deploy --replicas=0
     # load the dump (it was made with --clean --if-exists, so it drops and recreates the tables itself)
-    zcat /nfsshare/apps/_db-dumps/mybibliotheca.sql.gz | kubectl -n mybibliotheca exec -i deploy/postgres -- psql -U bibliotheca -d bibliotheca
+    # run from a PC that has kubectl; the dump is streamed from the Pi, nothing is copied
+    ssh frost@10.10.101.210 'zcat /nfsshare/apps/_db-dumps/mybibliotheca.sql.gz' | kubectl -n mybibliotheca exec -i deploy/postgres -- psql -q -U bibliotheca -d bibliotheca -v ON_ERROR_STOP=1
 
-(`zcat` runs wherever the dump file is readable; copy it off the Pi first if kubectl isn't there.)
+Print nothing else on the Pi side: any extra line in that stream is read as SQL, and `ON_ERROR_STOP` makes the
+load stop at it. This form was tested into an empty database, not yet over a live one that has data in it.
 
 To go back to an older Postgres **major** version, the data folder can't be reused:
 move `/nfsshare/apps/mybibliotheca-postgres` aside, make a new empty one with the same owner and mode
@@ -105,11 +107,13 @@ The app's covers and uploads (about 4.9 GB) are files in `/nfsshare/apps/mybibli
 
 ## Drill
 
-Not done yet. Do this once and edit the page with what you learn:
+To run a restored Home Assistant safely, put it in its own namespace with a `NetworkPolicy` that denies all egress, and prove it is blocked before you start it. Otherwise a copy with your real config can reach the broker and devices and run automations, such as waking the kids' PCs or the garage door.
 
-- [ ] Restore `mybibliotheca.sql.gz` into a scratch Postgres (same image) and check the row counts against the live database.
-- [ ] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it.
-- [ ] Copy a Plex dated database into an empty Plex config folder and check it starts and lists the libraries.
-- [ ] Time each one, and write the times here.
+The Postgres and Home Assistant drills are done. The Plex one is skipped for now and edit the page with what you learn:
+
+- [x] Restore `mybibliotheca.sql.gz` into a scratch Postgres (same image) and check the row counts against the live database. **Done 2026-12-17:** the dump from that morning loaded into an empty `postgres:17.11-alpine` pod with no errors in about 1 second (the database is small), and all 42 tables had exactly the same row counts as the live database. The scratch namespace was deleted afterwards.
+- [x] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it. **Done 2026-12-17**, in a scratch namespace with all outbound traffic blocked (checked first: the MQTT broker, the NFS server, Home Assistant and the internet were all unreachable), so the copy couldn't switch anything on. Unpacking `Automatic_backup_2025.11.1_2026-12-17_03.00` took 27 s and came to 1.7 GB; `check_config` passed in 14 s; Home Assistant 2025.11.1 started, logged its start-up after about 3.5 minutes (slowed by the blocked network) and its web page answered 200. The history database had 1.4 million state rows and passed `quick_check`. Every error in the log was the blocked network, plus the custom integration `jackery`, which downloads a Python package when it starts and so needs internet on a fresh install.
+- [ ] Skipped: copy a Plex dated database into an empty Plex config folder and check it starts and lists the libraries. Plex may be retired, so this wasn't worth doing yet; do it if Plex stays.
+- Times: Postgres about 1 s, Home Assistant unpack 27 s, its database copy 9 s.
 - [ ] Add an Ansible playbook for `k8s-m1/`, so a hand edit of `app-db-dumps.sh` is noticed like the Pi's and Proxmox's scripts. Until then the folder is a copy, installed by hand.
-- [ ] Restore the Home Assistant `home-assistant_v2.backup.db` copy into a scratch Home Assistant, not just the full backup.
+- [x] Restore the Home Assistant `home-assistant_v2.backup.db` copy into a scratch Home Assistant, not just the full backup. **Done 2026-12-17:** copied over `home-assistant_v2.db` in 9 s with the `-wal` and `-shm` files removed. Home Assistant started, the recorder accepted it (with the usual "not shut down cleanly" warning) and it held 1,406,449 states, the newest from 08:45 UTC, when the copy was made.
