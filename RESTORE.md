@@ -107,11 +107,13 @@ The app's covers and uploads (about 4.9 GB) are files in `/nfsshare/apps/mybibli
 
 ## Drill
 
-One of the drills is done. Do the rest and edit the page with what you learn:
+To run a restored Home Assistant safely, put it in its own namespace with a `NetworkPolicy` that denies all egress, and prove it is blocked before you start it. Otherwise a copy with your real config can reach the broker and devices and run automations, such as waking the kids' PCs or the garage door.
+
+Two of the drills are done. Do the rest and edit the page with what you learn:
 
 - [x] Restore `mybibliotheca.sql.gz` into a scratch Postgres (same image) and check the row counts against the live database. **Done 2026-12-17:** the dump from that morning loaded into an empty `postgres:17.11-alpine` pod with no errors in about 1 second (the database is small), and all 42 tables had exactly the same row counts as the live database. The scratch namespace was deleted afterwards.
-- [ ] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it.
+- [x] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it. **Done 2026-12-17**, in a scratch namespace with all outbound traffic blocked (checked first: the MQTT broker, the NFS server, Home Assistant and the internet were all unreachable), so the copy couldn't switch anything on. Unpacking `Automatic_backup_2025.11.1_2026-12-17_03.00` took 27 s and came to 1.7 GB; `check_config` passed in 14 s; Home Assistant 2025.11.1 started, logged its start-up after about 3.5 minutes (slowed by the blocked network) and its web page answered 200. The history database had 1.4 million state rows and passed `quick_check`. Every error in the log was the blocked network, plus the custom integration `jackery`, which downloads a Python package when it starts and so needs internet on a fresh install.
 - [ ] Copy a Plex dated database into an empty Plex config folder and check it starts and lists the libraries.
-- [ ] Time each one, and write the times here.
+- [ ] Time Plex, and write the time here. Postgres took about 1 s, the Home Assistant unpack 27 s and its database copy 9 s.
 - [ ] Add an Ansible playbook for `k8s-m1/`, so a hand edit of `app-db-dumps.sh` is noticed like the Pi's and Proxmox's scripts. Until then the folder is a copy, installed by hand.
-- [ ] Restore the Home Assistant `home-assistant_v2.backup.db` copy into a scratch Home Assistant, not just the full backup.
+- [x] Restore the Home Assistant `home-assistant_v2.backup.db` copy into a scratch Home Assistant, not just the full backup. **Done 2026-12-17:** copied over `home-assistant_v2.db` in 9 s with the `-wal` and `-shm` files removed. Home Assistant started, the recorder accepted it (with the usual "not shut down cleanly" warning) and it held 1,406,449 states, the newest from 08:45 UTC, when the copy was made.
