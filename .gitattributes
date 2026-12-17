@@ -2,6 +2,7 @@
 *.py text eol=lf
 homelab-report/*.cron text eol=lf
 pi/*.cron text eol=lf
+k8s-m1/*.cron text eol=lf
 pi/*.exclude text eol=lf
 proxmox-host/*.cron text eol=lf
 semaphore/*.cron text eol=lf

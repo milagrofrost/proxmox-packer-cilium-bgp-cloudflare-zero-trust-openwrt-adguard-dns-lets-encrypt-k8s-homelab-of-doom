@@ -53,7 +53,7 @@ To back up Home Assistant and mybibliotheca right now, run this on the control p
 Revert the pull request. Argo CD applies the old image, or offers it for Sync.
 
 For an app with a database this may not be enough: if the new version changed the data, restore it
-from a backup too. Restore steps have not been written or tested yet.
+from a backup too. The steps are in [RESTORE.md](RESTORE.md); they have been checked against the servers but not yet drilled.
 
 ## Still done by hand
 
