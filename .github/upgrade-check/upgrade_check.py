@@ -94,6 +94,8 @@ def parse_diff(text):
                 continue
             if o[2] and n[2] and o[2] == n[2]:
                 continue  # same image, only the tag name changed (pinning)
+            if any(c["old"] == old and c["new"] == new and c["name"] == key[1] for c in changes):
+                continue  # the same image named twice, in two places or two files
             changes.append({"file": key[0], "name": key[1], "old": old, "new": new})
     return changes
 
