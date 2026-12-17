@@ -1,1 +1,3 @@
 actual-*
+__pycache__/
+*.pyc

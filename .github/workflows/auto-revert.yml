@@ -1,0 +1,116 @@
+# Puts an app back to its previous version when Argo CD says it went Degraded within 30 minutes of an
+# upgrade. Argo CD's notifications start it (see argocd/install/notifications-cm.yaml), and it opens a pull request
+# that restores that app's file and tells Renovate to skip the bad version. Merging the pull request deploys the old
+# version. Apps that keep data (STATEFUL in .github/auto-revert/auto_revert.py) are never reverted this way.
+#
+# Needs a secret, AUTO_REVERT_TOKEN: a fine-grained token for this repository only, with Contents and
+# Pull requests read and write. The token is used instead of GITHUB_TOKEN so that the Validate check runs on the
+# pull request it opens. Setup and a test are in argocd/README.md.
+name: Auto-revert
+
+on:
+  repository_dispatch:
+    types: [argocd-degraded]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: App name, the file name in 7-all-the-apps without .yaml
+        required: true
+      revision:
+        description: Commit Argo CD had synced (the repository head is fine)
+        required: true
+      dry_run:
+        description: Only say what would happen
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - ".github/auto-revert/**"
+      - ".github/workflows/auto-revert.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Test the revert rules
+        run: python3 -W error -m unittest discover .github/auto-revert
+
+  revert:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: auto-revert-${{ github.event.client_payload.app || inputs.app }}
+      cancel-in-progress: false
+    env:
+      APP: ${{ github.event.client_payload.app || inputs.app }}
+      REVISION: ${{ github.event.client_payload.revision || inputs.revision }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+      GH_TOKEN: ${{ secrets.AUTO_REVERT_TOKEN }}
+    steps:
+      - name: Check the token is there
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The AUTO_REVERT_TOKEN secret is not set. See argocd/README.md."
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.AUTO_REVERT_TOKEN }}
+      - name: Decide
+        id: plan
+        run: |
+          python3 .github/auto-revert/auto_revert.py --app "$APP" --revision "$REVISION" | tee plan.json
+          echo "action=$(python3 -c 'import json; print(json.load(open("plan.json"))["action"])')" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Auto-revert of \`$APP\`"
+            echo '```json'
+            cat plan.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop if one is already open for this app
+        id: open
+        if: steps.plan.outputs.action == 'revert' && env.DRY_RUN != 'true'
+        run: |
+          n=$(gh pr list --label auto-revert --state open --json headRefName --jq "[.[] | select(.headRefName | startswith(\"auto-revert/$APP-\"))] | length")
+          echo "already=$n" >> "$GITHUB_OUTPUT"
+      - name: Open the revert pull request
+        if: steps.plan.outputs.action == 'revert' && env.DRY_RUN != 'true' && steps.open.outputs.already == '0'
+        run: |
+          python3 .github/auto-revert/auto_revert.py --app "$APP" --revision "$REVISION" --apply > applied.json
+          commit=$(python3 -c 'import json; print(json.load(open("applied.json"))["commit"][:9])')
+          subject=$(python3 -c 'import json; print(json.load(open("applied.json"))["subject"])')
+          branch="auto-revert/$APP-$commit"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -A
+          git commit -m "Revert $APP to its previous version" -m "Argo CD reported $APP Degraded after $commit ($subject). This restores the file as it was before that change and tells Renovate to skip that version."
+          git push origin "$branch"
+          gh label create auto-revert --color B60205 --description "Opened by the auto-revert workflow" --force
+          {
+            echo "Argo CD reported **$APP** Degraded within 30 minutes of an upgrade."
+            echo
+            echo "- Change being undone: \`$commit\` ($subject)"
+            echo "- This restores \`7-all-the-apps/$APP.yaml\` to how it was just before, and adds a \`renovate.json\` rule so Renovate does not offer that version again (remove the rule once a fix is out)."
+            echo "- Merging deploys the old version. $APP keeps no data that a new version could have changed (see STATEFUL in \`.github/auto-revert/auto_revert.py\`), but check anyway."
+            echo "- If it was not the upgrade that broke it, close this pull request."
+          } > body.md
+          gh pr create --title "Revert $APP to its previous version" --body-file body.md --label auto-revert --assignee "${{ github.repository_owner }}" --base main --head "$branch"
+          # Merges itself once Validate passes, but only if the repository allows auto-merge.
+          gh pr merge "$branch" --auto --squash || echo "Auto-merge is not available; the pull request waits for you."
