@@ -1,0 +1,102 @@
+# Looks at the image changes in a pull request before they deploy, mostly Renovate's.
+# It reads the upstream release notes for breaking-change wording and scans the old and new image with Trivy.
+# The result is one comment on the pull request. A change that looks risky makes this check fail, and Renovate
+# will not merge a pull request with a failing check, so a risky tier 1 or 2 upgrade waits for you.
+# To let one through, add the upgrade-check-ok label. See .github/upgrade-check/upgrade_check.py.
+name: Upgrade check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - "**.yaml"
+      - "**.yml"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to check (for trying it on an existing one)
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: upgrade-check-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRIVY_VERSION: v0.77.0
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+      # The ECR copy first: ghcr.io throttles the database download.
+      TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+      TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Test the checker
+        run: python3 -I -m unittest discover -s .github/upgrade-check
+      - name: Work out what changed
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$EVENT_BASE"
+            head="$EVENT_HEAD"
+            labels="$EVENT_LABELS"
+          else
+            info=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json baseRefOid,headRefOid,labels)
+            base=$(jq -r .baseRefOid <<<"$info")
+            head=$(jq -r .headRefOid <<<"$info")
+            labels=$(jq -c '[.labels[].name]' <<<"$info")
+            git fetch --quiet origin "pull/$PR/head"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          if jq -e 'index("upgrade-check-ok")' <<<"$labels" >/dev/null; then
+            echo "overridden=--overridden" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Trivy
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/$TRIVY_VERSION/trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz"
+          echo "$TRIVY_SHA256  trivy.tar.gz" | sha256sum --check
+          tar -xzf trivy.tar.gz trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check the image changes
+        id: scan
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+          OVERRIDDEN: ${{ steps.range.outputs.overridden }}
+        run: |
+          code=0
+          python3 -I .github/upgrade-check/upgrade_check.py --base "$BASE" --head "$HEAD" \
+            --comment "$RUNNER_TEMP/upgrade-comment.md" $OVERRIDDEN || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ -f "$RUNNER_TEMP/upgrade-comment.md" ] && echo "comment=yes" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Comment on the pull request
+        if: steps.scan.outputs.comment == 'yes'
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body-file "$RUNNER_TEMP/upgrade-comment.md"
+      - name: Hold the upgrade if the check found something
+        if: steps.scan.outputs.code != '0'
+        run: |
+          echo "::error::The upgrade check holds this change. Read the pull request comment. Add the upgrade-check-ok label to let it through."
+          exit 1
