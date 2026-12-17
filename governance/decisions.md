@@ -20,7 +20,7 @@ Entry format:
 ---
 
 ### D13: Two held upgrades let through with the label (2026-12-17)
-- Rule: held-upgrade
+- Rule: upgrade-check-held
 - Decided by: owner (after the agent read the release notes and checked what each app holds)
 - What: Added `upgrade-check-ok` to the changedetection.io 0.60.10 to 0.71.4 and esphome 2026.10.2 to 2026.12.1
   pull requests, then merged them with mybibliotheca 3.0.4. Both apps came back healthy; changedetection kept its
