@@ -34,7 +34,7 @@ After a Kubernetes upgrade, change `KUBERNETES` in [validate.py](.github/validat
 
 Every other app in `7-all-the-apps` applies on merge. Most restart, with a short outage.
 
-To back up mybibliotheca right now, run this on the control plane. Home Assistant isn't in it: make a backup in Home Assistant's own Backups page (see [RESTORE.md](RESTORE.md)):
+To back up Home Assistant and mybibliotheca right now, run this on the control plane:
 
     sudo /usr/local/sbin/app-db-dumps.sh
 
