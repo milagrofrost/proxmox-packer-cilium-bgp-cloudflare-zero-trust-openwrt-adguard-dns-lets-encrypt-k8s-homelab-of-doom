@@ -64,6 +64,5 @@ exceptions:
   - 7-all-the-apps/open-webui.yaml Namespace/open-webui
   - 7-all-the-apps/pairdrop.yaml Namespace/pairdrop
   - 7-all-the-apps/pdf.yaml Namespace/pdf
-  - 7-all-the-apps/plex.yaml Namespace/plex
   - 7-all-the-apps/smb.yaml Namespace/smb
   - 7-all-the-apps/speed.yaml Namespace/speed

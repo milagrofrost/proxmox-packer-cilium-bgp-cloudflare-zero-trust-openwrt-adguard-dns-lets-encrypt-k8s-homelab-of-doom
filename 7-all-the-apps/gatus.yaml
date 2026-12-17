@@ -14,7 +14,7 @@
 #
 # Alerts: a check alerts after 3 failed checks in a row and says when it recovers. To watch something
 # without alerting, or to stop watching it, add its app name (as the catalog shows it), its namespace or
-# "namespace/service" to the "overrides" ConfigMap below. Add :port to pick one port, e.g. plex:8324.
+# "namespace/service" to the "overrides" ConfigMap below. Add :port to pick one port, e.g. mosquito:9001.
 #   log_only: shown on the page, never messages you
 #   skip:     not checked at all
 #
@@ -135,7 +135,7 @@ data:
   # Ports the cluster lists but nothing answers on, found the first time everything was checked.
   # Skipped so they don't alert forever. Remove one if you fix the app and want it watched.
   overrides.json: |
-    {"skip": ["plex:8324", "plex:32469", "mosquito:9001"], "log_only": []}
+    {"skip": ["mosquito:9001"], "log_only": []}
 ---
 apiVersion: v1
 kind: ConfigMap

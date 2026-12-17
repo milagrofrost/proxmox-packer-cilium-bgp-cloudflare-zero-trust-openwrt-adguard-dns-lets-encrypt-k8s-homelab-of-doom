@@ -52,12 +52,6 @@
     },
     {
       "matchPackageNames": [
-        "docker.io/linuxserver/plex"
-      ],
-      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)-[0-9a-f]+-ls(?<revision>\\d+)$"
-    },
-    {
-      "matchPackageNames": [
         "docker.io/linuxserver/speedtest-tracker"
       ],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-ls(?<build>\\d+)$"
@@ -129,7 +123,6 @@
       "description": "Tier 3, data that matters: never merges itself. Read the release notes first. See UPDATES.md for which of these wait for Sync.",
       "matchPackageNames": [
         "docker.io/homeassistant/home-assistant",
-        "docker.io/linuxserver/plex",
         "docker.io/pickles4evaaaa/mybibliotheca",
         "docker.io/library/postgres",
         "docker.io/library/redis",

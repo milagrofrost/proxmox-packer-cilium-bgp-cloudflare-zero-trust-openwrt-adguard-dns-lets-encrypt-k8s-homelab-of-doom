@@ -135,7 +135,6 @@ data:
         "open-webui": "Chat page for the local AI models",
         "pairdrop": "Sends files between devices in the browser",
         "pdf": "Stirling PDF tools",
-        "plex": "Plex media server",
         "screenhub": "Sends video, pictures and speech to the Roku TVs",
         "smb": "Windows file sharing (Samba)",
         "speed": "Speedtest Tracker: records internet speed",

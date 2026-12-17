@@ -30,8 +30,8 @@ install -m 0644 app-db-dumps.cron /etc/cron.d/app-db-dumps    # cron ignores nam
 
 ## Things to know
 
-- **Only two databases are copied.** Home Assistant and MyBibliotheca. Plex keeps its own dated copies, and
-  the other apps have no database worth a dump. An old `librenms.sql.gz` in `_db-dumps` is from 4 November, from
+- **Only two databases are copied.** Home Assistant and MyBibliotheca. The other apps have no database
+  worth a dump. An old `librenms.sql.gz` in `_db-dumps` is from 4 November, from
   before this script, and nothing refreshes it.
 - **The comment about MyBibliotheca is out of date.** It says the database is on k8s-w2's own disk. Its volume
   is on NFS (`/nfsshare/apps/mybibliotheca-postgres`, see `7-all-the-apps/mybibliotheca-db.yaml`). The copy is

@@ -1,7 +1,7 @@
 # Restoring an app after a bad upgrade
 
 Reverting a pull request puts the old **image** back. It does not undo what the new version did to the
-app's **data**. For Home Assistant, Plex and MyBibliotheca (Postgres) you may also need to put the data back.
+app's **data**. For Home Assistant and MyBibliotheca (Postgres) you may also need to put the data back.
 Those apps wait for **Sync** in Argo CD for this reason (see [UPDATES.md](UPDATES.md)).
 
 > **Status: written from what is on the servers, not yet tried.** The files and commands below were checked
@@ -16,17 +16,19 @@ Those apps wait for **Sync** in Argo CD for this reason (see [UPDATES.md](UPDATE
 | Home Assistant history database | [`app-db-dumps.sh`](k8s-m1/README.md) on k8s-m1 (a consistent SQLite copy, taken inside the pod and checked) | 03:45 New York daily | `/nfsshare/apps/homeass/_db-dumps/home-assistant_v2.backup.db`, and inside each snapshot | only the latest file; older ones are in the snapshots |
 | Postgres dump (MyBibliotheca) | `app-db-dumps.sh` on k8s-m1 | 03:45 New York daily | `/nfsshare/apps/_db-dumps/mybibliotheca.sql.gz`, and inside each snapshot | only the latest file; older ones are in the snapshots |
 | Home Assistant's own backup | Home Assistant | 03:00 daily | `/nfsshare/apps/homeass/backups/Automatic_backup_*.tar` (about 650 MB, holds the config and `home-assistant_v2.db`) | HA decides |
-| Plex's own database copies | Plex | every 3 days, 02:00 | `.../Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db-YYYY-MM-DD` | the last few |
 
 Things to know before you rely on them:
 
 - **The nightly snapshot copies files while the app is running.** A SQLite database caught mid-write can be
-  inconsistent. For Home Assistant use the `_db-dumps` copy (or its own backup), and for Plex its own dated
-  copies. Use the snapshot for everything else in the folder.
+  inconsistent. For Home Assistant use the `_db-dumps` copy (or its own backup). Use the snapshot for everything else
+  in the folder.
 - **Home Assistant's configuration and its database are separate things.** The configuration is the YAML files
   (`configuration.yaml`, `automations.yaml`, ...) and the `.storage/` folder (integrations, devices, dashboards,
   helpers). `home-assistant_v2.db` only holds history: states, events and long-term statistics. Losing it loses
   graphs, not setup.
+- **Plex was retired on 2026-12-17.** Its app folder `/nfsshare/apps/plex` was left in place (it is still in the
+  nightly snapshots). To bring Plex back, restore `7-all-the-apps/plex.yaml` from git history (the claim token in it
+  is a placeholder) and point it at that folder.
 - `librenms.sql.gz` in `/nfsshare/apps/_db-dumps` is from 4 November and stale, while the status check says OK.
 - **Home Assistant's history database has been corrupted before**, including during the 3 November 2026 upgrade
   (`home-assistant_v2.db.corrupt.2026-11-03-upgrade`). Home Assistant sets the broken file aside and starts a new
@@ -66,23 +68,6 @@ If only the history database is damaged, leave the configuration alone: stop Hom
 `-shm`. If you only need a file back (an automation, a dashboard), take it from the snapshot instead:
 `/usbdrive/apps-nightly/<date>/homeass/automations.yaml`, no restore of the whole folder.
 
-## Plex (`plex`, namespace `plex`)
-
-The whole folder is small (about 214 MB), so restore all of it from the last snapshot before the upgrade. Pick the
-snapshot by date: `ls /usbdrive/apps-nightly` on the Pi.
-
-    # on the Pi, with plex stopped and the folder moved aside as above
-    sudo rsync -aH /usbdrive/apps-nightly/<date>/plex/ /nfsshare/apps/plex/
-
-If only the database is damaged, put back one of Plex's own copies instead. In the `Databases` folder, with Plex stopped:
-
-    sudo cp -a com.plexapp.plugins.library.db-YYYY-MM-DD com.plexapp.plugins.library.db
-    sudo rm -f com.plexapp.plugins.library.db-wal com.plexapp.plugins.library.db-shm
-
-Do the same for `com.plexapp.plugins.library.blobs.db` if needed. The stock `sqlite3` can't run
-`PRAGMA integrity_check` on Plex's files (it lacks Plex's `icu_root` collation), though it can read them. Plex
-will tell you if a database is bad when it starts.
-
 ## MyBibliotheca (namespaces `mybibliotheca`: Postgres `postgres`, the app `deploy`)
 
 Restore from the dump into Postgres. This also works for a Postgres **major** upgrade, because the dump is SQL
@@ -109,11 +94,10 @@ The app's covers and uploads (about 4.9 GB) are files in `/nfsshare/apps/mybibli
 
 To run a restored Home Assistant safely, put it in its own namespace with a `NetworkPolicy` that denies all egress, and prove it is blocked before you start it. Otherwise a copy with your real config can reach the broker and devices and run automations, such as waking the kids' PCs or the garage door.
 
-The Postgres and Home Assistant drills are done. The Plex one is skipped for now and edit the page with what you learn:
+The Postgres and Home Assistant drills are done. Edit the page with what you learn:
 
 - [x] Restore `mybibliotheca.sql.gz` into a scratch Postgres (same image) and check the row counts against the live database. **Done 2026-12-17:** the dump from that morning loaded into an empty `postgres:17.11-alpine` pod with no errors in about 1 second (the database is small), and all 42 tables had exactly the same row counts as the live database. The scratch namespace was deleted afterwards.
 - [x] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it. **Done 2026-12-17**, in a scratch namespace with all outbound traffic blocked (checked first: the MQTT broker, the NFS server, Home Assistant and the internet were all unreachable), so the copy couldn't switch anything on. Unpacking `Automatic_backup_2025.11.1_2026-12-17_03.00` took 27 s and came to 1.7 GB; `check_config` passed in 14 s; Home Assistant 2025.11.1 started, logged its start-up after about 3.5 minutes (slowed by the blocked network) and its web page answered 200. The history database had 1.4 million state rows and passed `quick_check`. Every error in the log was the blocked network, plus the custom integration `jackery`, which downloads a Python package when it starts and so needs internet on a fresh install.
-- [ ] Skipped: copy a Plex dated database into an empty Plex config folder and check it starts and lists the libraries. Plex may be retired, so this wasn't worth doing yet; do it if Plex stays.
 - Times: Postgres about 1 s, Home Assistant unpack 27 s, its database copy 9 s.
 - [ ] Add an Ansible playbook for `k8s-m1/`, so a hand edit of `app-db-dumps.sh` is noticed like the Pi's and Proxmox's scripts. Until then the folder is a copy, installed by hand.
 - [x] Restore the Home Assistant `home-assistant_v2.backup.db` copy into a scratch Home Assistant, not just the full backup. **Done 2026-12-17:** copied over `home-assistant_v2.db` in 9 s with the `-wal` and `-shm` files removed. Home Assistant started, the recorder accepted it (with the usual "not shut down cleanly" warning) and it held 1,406,449 states, the newest from 08:45 UTC, when the copy was made.

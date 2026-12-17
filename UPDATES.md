@@ -32,7 +32,7 @@ image version. It posts one comment with what it found and fails when something 
 - **Release notes.** It reads the upstream releases between the old and new version (where they live is
   listed in [sources.json](.github/upgrade-check/sources.json)) and looks for breaking-change wording such as
   "BREAKING", "migration required" or "before upgrading". A new major version also counts, except for
-  apps numbered by date. Images that are not in `sources.json` (postgres, python, plex, ...) get no note scan.
+  apps numbered by date. Images that are not in `sources.json` (postgres, python, ...) get no note scan.
 - **Vulnerabilities.** Trivy scans the old and the new image and reports CRITICAL or HIGH findings that have
   a fix and are new in the new image. If the scan can't run, the change is held too.
 
@@ -49,7 +49,6 @@ To try it on an existing pull request, run the workflow by hand with the pull re
 |---|---|---|
 | `homeass` | A new version can change its database | Back up |
 | `mybibliotheca`, `mybibliotheca-db` | The same | Back up |
-| `plex` | The same | Check last night's snapshot of its folder |
 
 Every other app in `7-all-the-apps` applies on merge. Most restart, with a short outage.
 
