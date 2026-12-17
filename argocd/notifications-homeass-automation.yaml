@@ -1,0 +1,25 @@
+# The Home Assistant side of the Argo CD notifications. It lives in Home Assistant, not here, so this is a
+# copy to add through Home Assistant (Settings > Automations > Create > Edit in YAML), or into automations.yaml.
+#
+# Replace:
+#   WEBHOOK_ID    a long random string, for example `openssl rand -hex 24`. Keep it secret: it is the password.
+#   NOTIFY_ENTITY the notify entity that reaches you (the Telegram one the other alerts use).
+# The same id goes into the address Argo CD calls:
+#   http://service.homeass.svc.cluster.local:8123/api/webhook/WEBHOOK_ID
+- id: argocd_notices
+  alias: Argo CD notices
+  description: Passes upgrade, health and sync notices from Argo CD's notifications on to Telegram.
+  triggers:
+  - trigger: webhook
+    webhook_id: WEBHOOK_ID
+    allowed_methods:
+    - POST
+    local_only: true
+  actions:
+  - action: notify.send_message
+    target:
+      entity_id: NOTIFY_ENTITY
+    data:
+      title: '{{ trigger.json.title }}'
+      message: '{{ trigger.json.message }}'
+  mode: queued

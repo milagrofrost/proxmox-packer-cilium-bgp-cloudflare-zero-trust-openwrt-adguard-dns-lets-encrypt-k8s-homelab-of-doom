@@ -13,13 +13,13 @@ images:
   newTag: v2.46.0@sha256:933fcd3f523338c847b88ef84a7145fb2fcb7b9917f08418612afeaaa2001777
 - name: public.ecr.aws/docker/library/redis
   newTag: 8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
-# Not used here: single sign-on (dex) and alerts. Remove an entry to switch that part back on.
+# Not used here: single sign-on (dex). Remove the entry to switch it back on.
 replicas:
 - name: argocd-dex-server
   count: 0
-- name: argocd-notifications-controller
-  count: 0
 patches:
+# Alerts to Home Assistant, which passes them on to Telegram.
+- path: notifications-cm.yaml
 # The web page: on the home network by its own address, and on the internet through external.yaml.
 - patch: |
     apiVersion: v1
