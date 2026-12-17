@@ -7,6 +7,18 @@ kind: ConfigMap
 metadata:
   name: argocd-notifications-cm
 data:
+  # Starts the auto-revert workflow on GitHub. The token is the `github-dispatch-token` key of the
+  # `argocd-notifications-secret` Secret, kept out of git.
+  service.webhook.github-dispatch: |
+    url: https://api.github.com/repos/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/dispatches
+    headers:
+    - name: Authorization
+      value: Bearer $github-dispatch-token
+    - name: Accept
+      value: application/vnd.github+json
+    - name: X-GitHub-Api-Version
+      value: "2022-11-28"
+
   service.webhook.homeass: |
     url: $homeass-webhook-url
     headers:
@@ -25,7 +37,14 @@ data:
       homeass:
         method: POST
         body: |
-          {"title": "{{.app.metadata.name}} is not healthy", "message": "Degraded. If this followed an upgrade, revert the pull request and see RESTORE.md. {{.context.argocdUrl}}/applications/{{.app.metadata.name}}"}
+          {"title": "{{.app.metadata.name}} is not healthy", "message": "Degraded. After an upgrade, an app without data gets a revert pull request by itself; for the others revert the pull request and see RESTORE.md. {{.context.argocdUrl}}/applications/{{.app.metadata.name}}"}
+  # Asks GitHub to run the auto-revert workflow (.github/workflows/auto-revert.yml).
+  template.app-revert-request: |
+    webhook:
+      github-dispatch:
+        method: POST
+        body: |
+          {"event_type": "argocd-degraded", "client_payload": {"app": "{{.app.metadata.name}}", "revision": "{{.app.status.operationState.syncResult.revision}}"}}
   template.app-sync-failed: |
     webhook:
       homeass:
@@ -56,7 +75,17 @@ data:
     - when: app.metadata.name in ['homeass', 'mybibliotheca', 'mybibliotheca-db', 'plex'] and app.status.sync.status == 'OutOfSync'
       send: [app-waiting-for-sync]
 
+  # An upgrade that turned the app Degraded within 30 minutes. The workflow decides whether to revert it.
+  trigger.on-degraded-after-upgrade: |
+    - when: app.status.health.status == 'Degraded' and app.status.operationState != nil and app.status.operationState.phase in ['Succeeded'] and time.Now().Sub(time.Parse(app.status.operationState.finishedAt)).Minutes() < 30
+      oncePer: app.status.operationState.syncResult.revision
+      send: [app-revert-request]
+
   subscriptions: |
+    - recipients:
+      - github-dispatch
+      triggers:
+      - on-degraded-after-upgrade
     - recipients:
       - webhook:homeass
       triggers:

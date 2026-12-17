@@ -50,7 +50,9 @@ To back up Home Assistant and mybibliotheca right now, run this on the control p
 
 ## Rolling back
 
-Revert the pull request. Argo CD applies the old image, or offers it for Sync.
+Revert the pull request. Argo CD applies the old image, or offers it for Sync. For an app without data, this
+happens by itself: if it turns Degraded within 30 minutes of an upgrade, a revert pull request is opened for you
+(see [argocd/README.md](argocd/README.md)).
 
 For an app with a database this may not be enough: if the new version changed the data, restore it
 from a backup too. The steps are in [RESTORE.md](RESTORE.md); they have been checked against the servers but not yet drilled.

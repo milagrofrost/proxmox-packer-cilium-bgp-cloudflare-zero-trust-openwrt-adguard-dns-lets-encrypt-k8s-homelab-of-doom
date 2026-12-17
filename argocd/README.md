@@ -87,6 +87,36 @@ Things to know:
   every app. After a restart of the controller, an app that is still unhealthy or waiting for Sync is announced again.
 - Keep the app list in `on-waiting-for-sync` in step with the manual list in [apps/apps.yaml](apps/apps.yaml).
 
+## Auto-revert
+
+When an app turns **Degraded within 30 minutes of an upgrade**, Argo CD's notifications ask GitHub to run the
+[Auto-revert](../.github/workflows/auto-revert.yml) workflow. It opens a pull request that puts that app's file back
+to what it was before the change, and adds a rule to `renovate.json` so Renovate doesn't offer the bad version again.
+The pull request is labelled `auto-revert` and assigned to you. If the repository allows auto-merge it merges itself
+once Validate passes; otherwise it waits for you. Merging deploys the old version.
+
+It will **not** revert `homeass`, `plex`, `mybibliotheca`, `mybibliotheca-db`, `mosquito`, `icloudpd` or `minecraft-hub`
+(the `STATEFUL` list in [auto_revert.py](../.github/auto-revert/auto_revert.py)): a new version of those may have changed
+their data, which putting the image back won't undo. You still get the Telegram notice, then use [RESTORE.md](../RESTORE.md).
+It also refuses when the last change to the app is over 6 hours old, was itself a revert, or has been changed again since,
+and it opens only one pull request per app at a time.
+
+Setup, outside this repo:
+
+1. Make a **fine-grained personal access token** for this repository only, with Contents and Pull requests
+   *read and write*, and a short expiry you'll remember to renew.
+2. Give it to GitHub Actions, and to Argo CD (each command asks for the value, so it stays out of your shell history):
+
+       gh secret set AUTO_REVERT_TOKEN
+       read -rs T && kubectl -n argocd patch secret argocd-notifications-secret --type merge \
+         -p "{\"stringData\":{\"github-dispatch-token\":\"$T\"}}"; unset T
+
+3. Optional, so reverts and Renovate's automerges don't wait for you: Settings > General > *Allow auto-merge*.
+4. `kubectl apply --server-side -k argocd/install`
+
+To test without changing anything, run the workflow by hand (Actions > Auto-revert > Run workflow) with an app name,
+the current commit and **dry run** ticked. The result is on the run's summary page.
+
 ## Install or upgrade
 
     kubectl apply --server-side -k argocd/install
