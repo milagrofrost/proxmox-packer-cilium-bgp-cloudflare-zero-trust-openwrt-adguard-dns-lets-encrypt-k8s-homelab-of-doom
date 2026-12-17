@@ -19,6 +19,16 @@ Entry format:
 
 ---
 
+### D8: Closed a held digest update instead of merging it (2026-12-17)
+- Rule: upgrade-check-held
+- Decided by: owner (agent recommended it)
+- What: Closed the Renovate pull request for a redis `7.4.12-alpine` digest rebuild. The Upgrade check had held it:
+  the new build had 7 new fixable HIGH findings (OpenSSL and busybox) that the running build did not, and the
+  cause could not be explained. Three other digest rebuilds, with no new findings, were left to merge.
+- Why: A newer build of the same version should not have more findings, so the evidence was odd, and the app
+  keeps data. Closing only skips that one digest; Renovate offers the next build.
+- Rule written: no. If it keeps happening, add a rule for "a rebuild with more findings than the running image".
+
 ### D7: A vulnerability scan that cannot run holds the upgrade (2026-12-17)
 - Rule: upgrade-check-held
 - Decided by: agent proposed, owner merged it
