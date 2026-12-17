@@ -15,10 +15,10 @@ Renovate opens a pull request, a person merges it, Argo CD applies it.
   named after the file. Add a file, merge it, and it shows up in Argo CD.
 - **Secrets in the repo are placeholders.** `Secret` data is ignored, with
   `RespectIgnoreDifferences=true`. Any other placeholder (`claim-…`, `xxxx`) needs its own entry in
-  `ignoreDifferences` before the app is synced, as `PLEX_CLAIM` has.
+  `ignoreDifferences` before the app is synced.
 - **No pruning.** Removing something from the repo does not delete it from the cluster.
-- **Merged changes apply by themselves**, except for `homeass`, `mybibliotheca`, `mybibliotheca-db`
-  and `plex`, which wait for **Sync**. Back up apps with databases before
+- **Merged changes apply by themselves**, except for `homeass`, `mybibliotheca` and `mybibliotheca-db`,
+  which wait for **Sync**. Back up apps with databases before
   pressing it. The list is in `apps/apps.yaml`. Changes made by hand are not reverted.
 - **Cluster parts stay manual:** Cilium, Gateway API, address pools and everything in `3-k8s-setup`.
 - The web page is on the internet as `argocd.frostbit.in` (`install/external.yaml`), behind the Cloudflare
@@ -61,7 +61,7 @@ Single sign-on (`dex`) is switched off to save memory.
 
 Argo CD's notifications controller calls a Home Assistant webhook, and Home Assistant sends the message on to
 Telegram. You get a message when an app is **upgraded and healthy**, **not healthy**, **fails to sync**, or has a
-change **waiting for a manual Sync** (`homeass`, `mybibliotheca`, `mybibliotheca-db`, `plex`). The rules are in
+change **waiting for a manual Sync** (`homeass`, `mybibliotheca`, `mybibliotheca-db`). The rules are in
 [install/notifications-cm.yaml](install/notifications-cm.yaml). Two things sit **outside this repo**:
 
 1. **The Home Assistant automation.** Copy [notifications-homeass-automation.yaml](notifications-homeass-automation.yaml)
@@ -95,7 +95,7 @@ to what it was before the change, and adds a rule to `renovate.json` so Renovate
 The pull request is labelled `auto-revert` and assigned to you. If the repository allows auto-merge it merges itself
 once Validate passes; otherwise it waits for you. Merging deploys the old version.
 
-It will **not** revert `homeass`, `plex`, `mybibliotheca`, `mybibliotheca-db`, `mosquito`, `icloudpd` or `minecraft-hub`
+It will **not** revert `homeass`, `mybibliotheca`, `mybibliotheca-db`, `mosquito`, `icloudpd` or `minecraft-hub`
 (the `STATEFUL` list in [auto_revert.py](../.github/auto-revert/auto_revert.py)): a new version of those may have changed
 their data, which putting the image back won't undo. You still get the Telegram notice, then use [RESTORE.md](../RESTORE.md).
 It also refuses when the last change to the app is over 6 hours old, was itself a revert, or has been changed again since,

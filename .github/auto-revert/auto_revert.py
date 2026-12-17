@@ -17,7 +17,7 @@ APPS_DIR = "7-all-the-apps"
 # A new version of these may change their data, which putting the image back won't undo.
 # They are never reverted by this; Argo CD's notice and RESTORE.md are the way. Keep this in step with
 # the "tier-3-stateful" rule in renovate.json.
-STATEFUL = {"homeass", "plex", "mybibliotheca", "mybibliotheca-db", "mosquito", "icloudpd", "minecraft-hub"}
+STATEFUL = {"homeass", "mybibliotheca", "mybibliotheca-db", "mosquito", "icloudpd", "minecraft-hub"}
 # Only the last change counts, and only if it is recent. An app that went bad hours after an old change
 # was not broken by that change.
 MAX_AGE_HOURS = 6

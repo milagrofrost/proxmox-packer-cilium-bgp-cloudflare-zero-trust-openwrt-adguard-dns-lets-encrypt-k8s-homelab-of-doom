@@ -39,11 +39,6 @@ spec:
       - kind: Secret
         jsonPointers:
         - /data
-      # The repo holds a placeholder for the Plex claim token.
-      - group: apps
-        kind: Deployment
-        jqPathExpressions:
-        - '.spec.template.spec.containers[].env[]? | select(.name == "PLEX_CLAIM") | .value'
       syncPolicy:
         # Manual unless the patch below turns on automatic sync. Nothing is ever pruned.
         syncOptions:
@@ -51,7 +46,7 @@ spec:
   # Merged changes apply by themselves, except for the apps listed here. These wait for Sync:
   # their data can change in ways a revert won't undo (back up first).
   templatePatch: |
-    {{- if not (has .path.filename (list "homeass.yaml" "mybibliotheca.yaml" "mybibliotheca-db.yaml" "plex.yaml")) }}
+    {{- if not (has .path.filename (list "homeass.yaml" "mybibliotheca.yaml" "mybibliotheca-db.yaml")) }}
     spec:
       syncPolicy:
         automated:
