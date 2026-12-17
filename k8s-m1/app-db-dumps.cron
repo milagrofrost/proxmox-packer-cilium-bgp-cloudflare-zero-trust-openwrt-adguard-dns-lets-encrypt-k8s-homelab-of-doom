@@ -1,0 +1,3 @@
+# Database copies for the Pi's nightly app snapshot (Pi runs at 09:30 London time)
+CRON_TZ=America/New_York
+45 3 * * * root /usr/local/sbin/app-db-dumps.sh >> /var/log/app-db-dumps.log 2>&1

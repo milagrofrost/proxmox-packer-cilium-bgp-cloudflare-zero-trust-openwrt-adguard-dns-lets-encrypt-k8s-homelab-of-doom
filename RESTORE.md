@@ -13,7 +13,7 @@ Those apps wait for **Sync** in Argo CD for this reason (see [UPDATES.md](UPDATE
 | What | Made by | When | Where | Kept |
 |---|---|---|---|---|
 | Copy of every app folder | `pi/apps-backup.sh` (rsync snapshots) | 09:30 UTC daily | Pi: `/usbdrive/apps-nightly/<date>/<app>/` | a daily one for 30 days, a weekly one for a year, then monthly |
-| Home Assistant history database | `app-db-dumps.sh` on k8s-m1 (a consistent SQLite copy, taken inside the pod and checked) | 03:45 New York daily | `/nfsshare/apps/homeass/_db-dumps/home-assistant_v2.backup.db`, and inside each snapshot | only the latest file; older ones are in the snapshots |
+| Home Assistant history database | [`app-db-dumps.sh`](k8s-m1/README.md) on k8s-m1 (a consistent SQLite copy, taken inside the pod and checked) | 03:45 New York daily | `/nfsshare/apps/homeass/_db-dumps/home-assistant_v2.backup.db`, and inside each snapshot | only the latest file; older ones are in the snapshots |
 | Postgres dump (MyBibliotheca) | `app-db-dumps.sh` on k8s-m1 | 03:45 New York daily | `/nfsshare/apps/_db-dumps/mybibliotheca.sql.gz`, and inside each snapshot | only the latest file; older ones are in the snapshots |
 | Home Assistant's own backup | Home Assistant | 03:00 daily | `/nfsshare/apps/homeass/backups/Automatic_backup_*.tar` (about 650 MB, holds the config and `home-assistant_v2.db`) | HA decides |
 | Plex's own database copies | Plex | every 3 days, 02:00 | `.../Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db-YYYY-MM-DD` | the last few |
@@ -111,5 +111,5 @@ Not done yet. Do this once and edit the page with what you learn:
 - [ ] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it.
 - [ ] Copy a Plex dated database into an empty Plex config folder and check it starts and lists the libraries.
 - [ ] Time each one, and write the times here.
-- [ ] Put `app-db-dumps.sh` and its cron file (`/etc/cron.d/app-db-dumps`) in this repo. They exist only on k8s-m1, so nothing records what they do except the server.
+- [ ] Add an Ansible playbook for `k8s-m1/`, so a hand edit of `app-db-dumps.sh` is noticed like the Pi's and Proxmox's scripts. Until then the folder is a copy, installed by hand.
 - [ ] Restore the Home Assistant `home-assistant_v2.backup.db` copy into a scratch Home Assistant, not just the full backup.
