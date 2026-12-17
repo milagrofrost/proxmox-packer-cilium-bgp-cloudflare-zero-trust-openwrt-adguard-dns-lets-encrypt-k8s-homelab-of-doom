@@ -19,6 +19,18 @@ Entry format:
 
 ---
 
+### D13: Two held upgrades let through with the label (2026-12-17)
+- Rule: held-upgrade
+- Decided by: owner (after the agent read the release notes and checked what each app holds)
+- What: Added `upgrade-check-ok` to the changedetection.io 0.60.10 to 0.71.4 and esphome 2026.10.2 to 2026.12.1
+  pull requests, then merged them with mybibliotheca 3.0.4. Both apps came back healthy; changedetection kept its
+  watches and ran its own data migrations (it keeps `url-watches-before-NN.json` copies).
+- Why: changedetection's release notes carry about ten security fixes; esphome's two breaking notes cover
+  components that no config here uses (its folder holds no active devices). The new scan findings were the same
+  two OpenSSL advisories (CVE-2026-107494 and CVE-2026-124709) that also held the redis rebuild closed in D8.
+- Rule written: no. If freshly built images keep being held only by those two advisories, write a rule for it.
+- mybibliotheca 3.0.4 was merged without the label (the check was clean). It waits for a manual Sync.
+
 ### D12: Samba replaced, keeping the same login and sharing all of /nfsshare (2026-12-17)
 - Rule: apply-by-hand
 - Decided by: owner (told the agent to replace it, keep the login, use Kubernetes secrets, and share all of nfsshare)
