@@ -19,6 +19,18 @@ Entry format:
 
 ---
 
+### D10: nginx proxies upgraded by hand with Helm (2026-12-17)
+- Rule: apply-by-hand
+- Decided by: owner (asked to see the diff first, then told the agent to run it)
+- What: Ran `helm upgrade gateways` from `main` (revision 5 to 6). It changed exactly six lines, the nginx image of
+  the six proxies (`adguard`, `c30`, `router`, `semaphore`, `hubble`, `kube`), from 1.31.8 to 1.31.11. All six
+  came back healthy with no restarts and their pages answered.
+- Why: The merged Renovate update only changes the repo for this chart. The image it replaces had 68 fixable
+  CRITICAL/HIGH findings; the new one has 5, and three nginx releases fixed security bugs.
+- Rule written: no. The order was the pattern: dry run, show the diff, ask, apply, verify. Rollback is
+  `helm rollback gateways 5`.
+- Found on the way: the `custom-ingresses` chart is not installed in the cluster, and `gateways` manages all six.
+
 ### D9: Renovate may open 5 pull requests an hour, not 2 (2026-12-17)
 - Rule: change-the-rules
 - Decided by: owner
