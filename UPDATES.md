@@ -34,7 +34,7 @@ After a Kubernetes upgrade, change `KUBERNETES` in [validate.py](.github/validat
 
 Every other app in `7-all-the-apps` applies on merge. Most restart, with a short outage.
 
-To back up Home Assistant and mybibliotheca right now, run this on the control plane:
+To back up mybibliotheca right now, run this on the control plane. Home Assistant isn't in it: make a backup in Home Assistant's own Backups page (see [RESTORE.md](RESTORE.md)):
 
     sudo /usr/local/sbin/app-db-dumps.sh
 
@@ -53,7 +53,7 @@ To back up Home Assistant and mybibliotheca right now, run this on the control p
 Revert the pull request. Argo CD applies the old image, or offers it for Sync.
 
 For an app with a database this may not be enough: if the new version changed the data, restore it
-from a backup too. Restore steps have not been written or tested yet.
+from a backup too. The steps are in [RESTORE.md](RESTORE.md); they have been checked against the servers but not yet drilled.
 
 ## Still done by hand
 
