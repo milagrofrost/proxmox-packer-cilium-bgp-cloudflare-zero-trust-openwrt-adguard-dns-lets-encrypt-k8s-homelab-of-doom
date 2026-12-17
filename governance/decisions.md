@@ -19,6 +19,14 @@ Entry format:
 
 ---
 
+### D9: Renovate may open 5 pull requests an hour, not 2 (2026-12-17)
+- Rule: change-the-rules
+- Decided by: owner
+- What: Added `"prHourlyLimit": 5` to `renovate.json`. The limit on open pull requests stays at 5 (D1).
+- Why: With Renovate's default of 2 an hour, a backlog of about 12 updates would have taken around six hours to
+  appear. The open limit still caps how many wait for review at once.
+- Rule written: no.
+
 ### D8: Closed a held digest update instead of merging it (2026-12-17)
 - Rule: upgrade-check-held
 - Decided by: owner (agent recommended it)
