@@ -97,7 +97,7 @@ spec:
         app: changedetect
     spec:
       containers:
-      - image: docker.io/dgtlmoon/changedetection.io:0.60.10@sha256:72f97681f390e4d6ae3e6585e1e0036449910f347144b766fc23910458566a1a
+      - image: docker.io/dgtlmoon/changedetection.io:0.71.4@sha256:444db9ddda32fbec09b1026d3f9664367209fa1376b7e4f6cb11660fff45eb05
         name: container
         ports:
         - containerPort: 5000
