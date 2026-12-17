@@ -19,6 +19,29 @@ Entry format:
 
 ---
 
+### D11: Docs follow the cluster, not the other way round (2026-12-17)
+- Rule: change-the-rules
+- Decided by: owner
+- What: Deleted the unused `custom-ingresses` chart and its guide folder, and pointed the one link to it at the
+  `gateways` chart's README, which already covers the same ground. Added a line to AGENTS.md: if something is not
+  deployed and nothing needs it, delete it and fix the docs.
+- Why: The chart was never installed in the cluster; `gateways` manages all six proxies. Keeping it only because
+  a document mentioned it made the repo describe a cluster that does not exist.
+- Rule written: an AGENTS.md ground rule, not a governance rule. Deleting repo files goes through a pull request
+  the owner merges, so it needs no standing permission.
+
+### D10: nginx proxies upgraded by hand with Helm (2026-12-17)
+- Rule: apply-by-hand
+- Decided by: owner (asked to see the diff first, then told the agent to run it)
+- What: Ran `helm upgrade gateways` from `main` (revision 5 to 6). It changed exactly six lines, the nginx image of
+  the six proxies (`adguard`, `c30`, `router`, `semaphore`, `hubble`, `kube`), from 1.31.8 to 1.31.11. All six
+  came back healthy with no restarts and their pages answered.
+- Why: The merged Renovate update only changes the repo for this chart. The image it replaces had 68 fixable
+  CRITICAL/HIGH findings; the new one has 5, and three nginx releases fixed security bugs.
+- Rule written: no. The order was the pattern: dry run, show the diff, ask, apply, verify. Rollback is
+  `helm rollback gateways 5`.
+- Found on the way: the `custom-ingresses` chart is not installed in the cluster, and `gateways` manages all six.
+
 ### D9: Renovate may open 5 pull requests an hour, not 2 (2026-12-17)
 - Rule: change-the-rules
 - Decided by: owner
