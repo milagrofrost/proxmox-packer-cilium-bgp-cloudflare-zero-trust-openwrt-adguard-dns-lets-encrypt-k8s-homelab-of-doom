@@ -8,8 +8,8 @@
 #             InvalidParameterException), so the script drives the hosted login page in Chromium (authorization code +
 #             PKCE) like msb-sync, and trades the code for a token at login.myridek12.tylerapp.com/oauth2/token.
 #   live bus  SignalR hub  https://myridek12.tylerapi.com/livevehiclehub?x-tenant-id=<district id>
-#             (district = Greater Clark County Schools, id 048e3e60-25c9-43d4-9885-223cb07d38e9). The page lists the
-#             student on run "2715 UES PM" with pickup/dropoff times.
+#             (<district id>: the district's tenant id, seen in the site's own URLs; it is kept out of this repo, see
+#             "Create the district id by hand" below). The page lists the student's run with pickup/dropoff times.
 #   FEED      (seen in the site's own websocket 2026-12-16) no subscribe call is needed: the hub pushes every bus in the
 #             district as {"target":"NewLocation","arguments":[{assetUniqueId (the bus number), latitude, longitude, heading,
 #             speed, logTime, ...}]}, each fix twice. Which bus is the student's is NOT in the feed: the job reads it from
@@ -27,6 +27,9 @@
 #
 # Window: the morning pickup is 08:00-08:30, so the job starts 07:55 and listens 40 minutes (until 08:35). Weekdays only.
 #
+# Create the district id by hand too (never committed; a ConfigMap is enough, it is not a credential):
+#   kubectl -n bus create configmap bus-config "--from-literal=TENANT_ID=<district id>"
+# Without it the run stops at once and bus/status says so.
 # Create the login by hand (never committed), same as myschoolbucks-login:
 #   kubectl -n bus create secret generic myridek12-login "--from-literal=username=<email>" "--from-literal=password=<password>"
 # Run it now (any time; it listens for 40 minutes, stop it early with: kubectl -n bus delete job bus-sync-now):
@@ -80,7 +83,7 @@ data:
     LOGIN = os.environ.get("LOGIN_HOST", "https://login.myridek12.tylerapp.com").rstrip("/")
     REDIRECT = "https://myridek12.tylerapp.com/authentication/login-callback"
     API = os.environ.get("API", "https://myridek12.tylerapi.com").rstrip("/")
-    TENANT = os.environ.get("TENANT_ID", "048e3e60-25c9-43d4-9885-223cb07d38e9")
+    TENANT = os.environ.get("TENANT_ID", "")  # the district id, from the hand-made ConfigMap bus-config (not in this repo)
     MQTT_HOST = os.environ.get("MQTT_HOST", "service.mosquito.svc.cluster.local")
     MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
     TOPIC = os.environ.get("TOPIC_PREFIX", "bus")
@@ -562,6 +565,13 @@ data:
         if not USER or not PASSWORD:
             log("no login (secret myridek12-login with keys username and password), nothing to do")
             return 0
+        if not TENANT:
+            log("no district id (configmap bus-config with key TENANT_ID), nothing to do")
+            try:
+                mqtt_publish([status(False, "TENANT_ID is not set (configmap bus-config)")])
+            except Exception as e:
+                log("status publish failed:", type(e).__name__)
+            return 1
         try:
             listen(sign_in())
             mqtt_publish(clear_live() + [status(True, "window finished")])
@@ -622,6 +632,8 @@ spec:
             - {name: MQTT_HOST, value: service.mosquito.svc.cluster.local}
             - {name: TOPIC_PREFIX, value: bus}
             - {name: LISTEN_SECONDS, value: "2400"}
+            - name: TENANT_ID
+              valueFrom: {configMapKeyRef: {name: bus-config, key: TENANT_ID, optional: true}}
             - name: BUS_USERNAME
               valueFrom: {secretKeyRef: {name: myridek12-login, key: username, optional: true}}
             - name: BUS_PASSWORD
