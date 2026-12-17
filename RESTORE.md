@@ -92,9 +92,11 @@ already from after it).
     # stop the app, keep Postgres up
     kubectl -n mybibliotheca scale deploy/deploy --replicas=0
     # load the dump (it was made with --clean --if-exists, so it drops and recreates the tables itself)
-    zcat /nfsshare/apps/_db-dumps/mybibliotheca.sql.gz | kubectl -n mybibliotheca exec -i deploy/postgres -- psql -U bibliotheca -d bibliotheca
+    # run from a PC that has kubectl; the dump is streamed from the Pi, nothing is copied
+    ssh frost@10.10.101.210 'zcat /nfsshare/apps/_db-dumps/mybibliotheca.sql.gz' | kubectl -n mybibliotheca exec -i deploy/postgres -- psql -q -U bibliotheca -d bibliotheca -v ON_ERROR_STOP=1
 
-(`zcat` runs wherever the dump file is readable; copy it off the Pi first if kubectl isn't there.)
+Print nothing else on the Pi side: any extra line in that stream is read as SQL, and `ON_ERROR_STOP` makes the
+load stop at it. This form was tested into an empty database, not yet over a live one that has data in it.
 
 To go back to an older Postgres **major** version, the data folder can't be reused:
 move `/nfsshare/apps/mybibliotheca-postgres` aside, make a new empty one with the same owner and mode
@@ -105,9 +107,9 @@ The app's covers and uploads (about 4.9 GB) are files in `/nfsshare/apps/mybibli
 
 ## Drill
 
-Not done yet. Do this once and edit the page with what you learn:
+One of the drills is done. Do the rest and edit the page with what you learn:
 
-- [ ] Restore `mybibliotheca.sql.gz` into a scratch Postgres (same image) and check the row counts against the live database.
+- [x] Restore `mybibliotheca.sql.gz` into a scratch Postgres (same image) and check the row counts against the live database. **Done 2026-12-17:** the dump from that morning loaded into an empty `postgres:17.11-alpine` pod with no errors in about 1 second (the database is small), and all 42 tables had exactly the same row counts as the live database. The scratch namespace was deleted afterwards.
 - [ ] Unpack the newest Home Assistant backup into an empty folder and start a throwaway Home Assistant on it.
 - [ ] Copy a Plex dated database into an empty Plex config folder and check it starts and lists the libraries.
 - [ ] Time each one, and write the times here.
