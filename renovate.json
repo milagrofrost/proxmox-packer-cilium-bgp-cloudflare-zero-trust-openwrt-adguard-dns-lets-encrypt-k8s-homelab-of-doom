@@ -134,6 +134,13 @@
       "addLabels": [
         "tier-3-stateful"
       ]
+    },
+    {
+      "description": "Auto-revert: v26.12.1 of dir was Degraded after it deployed on 2026-12-17. Remove this rule once a fix is out.",
+      "matchPackageNames": [
+        "docker.io/jlesage/qdirstat"
+      ],
+      "allowedVersions": "!/^v26\\.12\\.1$/"
     }
   ]
 }

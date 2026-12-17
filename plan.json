@@ -1,0 +1,14 @@
+{
+  "action": "revert",
+  "app": "dir",
+  "path": "7-all-the-apps/dir.yaml",
+  "commit": "3dbe47cfd76d0793ec8433b63e5f002d63ab214b",
+  "subject": "Update docker.io/jlesage/qdirstat Docker tag to v26.12.1 (#120)",
+  "age_hours": 0.2,
+  "bad_versions": [
+    {
+      "package": "docker.io/jlesage/qdirstat",
+      "tag": "v26.12.1"
+    }
+  ]
+}

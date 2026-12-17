@@ -129,7 +129,7 @@ spec:
         app: dir
     spec:
       containers:
-      - image: docker.io/jlesage/qdirstat:v26.12.1@sha256:62e41640c31f9eb5210395f3e5931fe140543b135016d8c0effcf6f614b38706
+      - image: docker.io/jlesage/qdirstat:v26.05.1@sha256:0140012c4fb35c90eed555459562ee2179e0c23f9bc2c5a50aed226fcaadfe84
         name: container
         ports:
         - containerPort: 5800
