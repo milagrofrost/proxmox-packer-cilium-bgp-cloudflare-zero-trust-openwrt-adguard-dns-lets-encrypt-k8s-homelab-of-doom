@@ -1,0 +1,77 @@
+# Decision log
+
+Every decision made under [GOVERNANCE.md](../GOVERNANCE.md) goes here, newest first: what, which rule, who
+decided, and why. One entry is a few lines. If the same kind of case could come up again, the entry should end
+with a pointer to the rule it created or changed.
+
+An entry is added when an agent acts under an **act** rule on something unusual, and always when it asked and the
+owner answered. Routine automerges (a Renovate pull request that merged itself) are in the pull request list and
+do not need an entry.
+
+Entry format:
+
+    ### D<number>: <title> (<date>)
+    - Rule: <id from rules.yaml, or "none">
+    - Decided by: <owner | agent>
+    - What: ...
+    - Why: ...
+    - Rule written: <id, or "no">
+
+---
+
+### D7: A vulnerability scan that cannot run holds the upgrade (2026-12-17)
+- Rule: upgrade-check-held
+- Decided by: agent proposed, owner merged it
+- What: In the Upgrade check, "the scan could not run" counts as a hold, the same as a new finding. Missing
+  release notes do not hold anything.
+- Why: An upgrade nobody could check should not merge itself. Release notes are advice; the scan is evidence.
+- Rule written: yes, upgrade-check-held says "or whose scan could not run".
+
+### D6: Old Home Assistant database files deleted, two kept (2026-12-17)
+- Rule: delete-data
+- Decided by: owner (asked for the cleanup); agent chose what to keep
+- What: Deleted the five old `home-assistant_v2.db.corrupt.*` sets from 2021 to April 2025, about 1 GB. Kept the
+  two small files from the 2026-11-03 upgrade incident, which are recent.
+- Why: They were dead copies that made every nightly backup larger. A good backup from that morning existed.
+- Rule written: no.
+
+### D5: Plex retired (2026-12-17)
+- Rule: delete-data, change-the-rules, apply-by-hand
+- Decided by: owner
+- What: Removed Plex from the repo, then the namespace and the two volume objects from the cluster. The owner
+  then confirmed deleting its 210 MB app folder from the NFS server after seeing what was in it. The nightly
+  snapshots were left to age out.
+- Why: The owner no longer uses it. Argo CD does not prune, so the cluster side was done by hand after the
+  merge. Deletion followed a listing of the contents and a statement of what could be recovered.
+- Rule written: no (a retirement is a one-off), but the order it followed is the pattern: repo first, cluster
+  second, data last and only on a named target.
+
+### D4: Token for the auto-revert workflow (2026-12-17)
+- Rule: credentials
+- Decided by: owner
+- What: A fine-grained token for this repository only, Contents and Pull requests read and write, stored as an
+  Actions secret and in Argo CD's notifications Secret, never printed. The owner chose the expiry.
+- Why: The workflow has to open a pull request whose checks then run, which the default token cannot do.
+- Rule written: no.
+
+### D3: Where upgrade notices go (2026-12-17)
+- Rule: none
+- Decided by: owner
+- What: Telegram, through Home Assistant's existing notify entity.
+- Why: It is already where the owner's other alerts arrive.
+- Rule written: no.
+
+### D2: Risk tiers for Renovate (2026-12-17)
+- Rule: patch-minor-tier1, patch-tier2, stateful-change
+- Decided by: owner (approved the pull request)
+- What: Stateless apps update themselves after a green check and a 3-day wait; apps with small data take only
+  patch and digest updates; apps that keep data never merge themselves.
+- Why: Match the effort to the risk, and keep the owner out of routine upgrades.
+- Rule written: yes, the three rules above.
+
+### D1: Renovate's open pull request limit stays at 5 (2026-12-17)
+- Rule: none
+- Decided by: owner
+- What: Left `prConcurrentLimit` at 5 rather than raising it.
+- Why: Fewer open pull requests to review.
+- Rule written: no.

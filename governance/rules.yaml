@@ -1,0 +1,147 @@
+# The rules behind GOVERNANCE.md. A change to this file grants or removes authority, so it is always a decision
+# for the owner. See .github/validate/test_governance.py for what is checked.
+version: 1
+
+# From most to least freedom. The most cautious answer to the five questions wins.
+levels:
+- act
+- act_then_confirm
+- ask_first
+- never
+
+# Apps that keep data that matters. Must match STATEFUL in .github/auto-revert/auto_revert.py and include every
+# app that waits for Sync in argocd/apps/apps.yaml. Never reverted or synced by an agent.
+stateful_apps:
+- homeass
+- icloudpd
+- minecraft-hub
+- mosquito
+- mybibliotheca
+- mybibliotheca-db
+
+# Stop and ask when any of these is true, whatever level a rule gives.
+escalate_when:
+- A rule would be broken, or can only be justified by bending one.
+- No rule matches.
+- Two sources of evidence disagree, or a result is odd and unexplained.
+- A check could not run, or its input could not be read.
+- The same action has failed twice, or was just refused.
+- The action changes the rules, the tier lists, a guardrail or a permission.
+- The action needs a credential, or involves personal details in a public repository.
+
+# When a question gets no answer.
+unanswered: do nothing
+
+# What the card contains.
+ask_card:
+- what, in one line
+- which rule, or "no rule matches"
+- evidence, including what could not be checked
+- how it can be undone
+- recommendation and alternatives
+
+# First match wins, top to bottom. "when" lists must all be true.
+rules:
+- id: digest-rebuild-clean
+  applies_to: Renovate pull request that changes only an image digest (same tag) of an app that is not stateful
+  when:
+  - Validate and Upgrade check both pass
+  - the vulnerability scan found no new fixable CRITICAL/HIGH findings
+  level: act
+  why: Same version, so nothing to read; the scan is the evidence. Renovate merges these itself (tier 1 and 2).
+  enforced_by: renovate.json tiers, .github/workflows/upgrade-check.yml
+
+- id: patch-minor-tier1
+  applies_to: Renovate patch, minor or digest update of a tier 1 app
+  when:
+  - the update is at least 3 days old
+  - Validate and Upgrade check both pass
+  - not a major version
+  level: act
+  why: Stateless apps; a revert puts the old image back.
+  enforced_by: renovate.json tiers, .github/workflows/upgrade-check.yml
+
+- id: patch-tier2
+  applies_to: Renovate patch or digest update of a tier 2 app
+  when:
+  - the update is at least 3 days old
+  - Validate and Upgrade check both pass
+  level: act
+  why: Small data; a patch is unlikely to change how it is stored.
+  enforced_by: renovate.json tiers, .github/workflows/upgrade-check.yml
+
+- id: auto-revert-stateless
+  applies_to: An app that is not stateful goes Degraded within 30 minutes of an upgrade
+  when:
+  - the last change to the app's file is under 6 hours old and is not itself a revert
+  level: act_then_confirm
+  why: The revert is a pull request the owner is told about; merging puts the old image back.
+  enforced_by: .github/auto-revert/auto_revert.py
+
+- id: upgrade-check-held
+  applies_to: Any pull request the Upgrade check fails, or whose scan could not run
+  when:
+  - always
+  level: ask_first
+  why: Breaking-change wording, a major version or new vulnerabilities mean a person should read it. The
+    upgrade-check-ok label is the owner's answer.
+  enforced_by: .github/workflows/upgrade-check.yml
+
+- id: stateful-change
+  applies_to: Any change to a stateful app (image, config or volume)
+  when:
+  - always
+  level: ask_first
+  why: A new version can change the data in a way a revert will not undo. Syncing is the owner's action, after a backup.
+  enforced_by: argocd/apps/apps.yaml manual list, auto_revert.py STATEFUL
+
+- id: major-version
+  applies_to: A major version of anything
+  when:
+  - always
+  level: ask_first
+  why: Renovate only offers these after the owner ticks the Dependency Dashboard.
+  enforced_by: renovate.json
+
+- id: new-app-or-public-name
+  applies_to: A new app, a new TunnelBinding or a new published hostname
+  when:
+  - always
+  level: ask_first
+  why: AGENTS.md. Only the owner decides that something is home-network only.
+
+- id: apply-by-hand
+  applies_to: kubectl apply, helm upgrade, a reboot, or an edit made directly on a host
+  when:
+  - always
+  level: ask_first
+  why: Merging to main deploys; hand changes are the exception and the repo must follow straight after (AGENTS.md).
+
+- id: change-the-rules
+  applies_to: A change to GOVERNANCE.md, this file, renovate.json tiers, the stateful list, a guardrail or a permission
+  when:
+  - always
+  level: ask_first
+  why: An agent never widens its own authority.
+
+- id: credentials
+  applies_to: Creating, rotating, storing or using a token, key or password
+  when:
+  - always
+  level: ask_first
+  why: The value must never appear in chat, logs or the repository. The owner decides scope and expiry.
+
+- id: delete-data
+  applies_to: Deleting data, volumes, namespaces with data, snapshots or backups
+  when:
+  - always
+  level: never
+  why: Not without the owner naming the target in the same conversation. List what is there and whether it can
+    be recovered first, and prefer the smallest deletion. "Clean up" is not a name.
+
+- id: anything-else
+  applies_to: A situation no rule above covers
+  when:
+  - always
+  level: ask_first
+  why: A new situation is always ask-first. When the owner decides, write the rule here so it is known next time.

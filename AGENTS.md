@@ -11,6 +11,8 @@ It is **public**.
   through despite one.
 - Ask before pushing, merging, applying to the cluster, rebooting, deleting data or publishing
   anything to the internet.
+  [GOVERNANCE.md](GOVERNANCE.md) lists the few kinds of change that have a standing permission, and how to ask
+  about everything else. Where it says "act" for one kind of change, that is the only exception to this rule.
 - **Merging to `main` deploys.** Argo CD applies most apps by itself; read [UPDATES.md](UPDATES.md)
   before changing one. Change apps through a pull request, not with `kubectl apply`.
 - **Hosts get their scripts from this repo.** What runs on the Proxmox host and the Pi lives in
