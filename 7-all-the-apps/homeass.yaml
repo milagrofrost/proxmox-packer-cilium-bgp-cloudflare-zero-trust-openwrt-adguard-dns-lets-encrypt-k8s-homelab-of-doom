@@ -101,7 +101,7 @@ spec:
     spec:
       hostNetwork: true
       containers:
-      - image: docker.io/homeassistant/home-assistant:2025.11.1@sha256:c11dd7c74039223c43079d700aa559d6dc61e8e0b38a08d651f91d1bc550cff5
+      - image: docker.io/homeassistant/home-assistant:2025.12.5@sha256:9a5a3eb4a213dfb25932dee9dc6815c9305f78cecb5afa716fa2483163d8fb5b
         name: container
         ports:
         - containerPort: 8123
