@@ -37,6 +37,10 @@
 #   bus/status      {"ok": true|false, "detail": "...", "time": 1700000000}
 #   bus/last        the newest hub message {"time", "target", "arguments"}
 #   bus/raw         every hub message, not retained (for watching with an MQTT client)
+# The live topics (vehicles, mine, eta, route) are CLEARED (empty retained payload) when a run starts, when the window ends,
+# when a run fails, and eta/route also when there is no ETA (bus passed the stop or is off route). So an empty/unknown
+# bus/eta means "no live bus", never yesterday's. Payloads carry "time" so HA can also check age; HA sensors on these topics
+# should treat an empty payload as unavailable (MQTT sensors do this when value_template yields none/empty).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -143,6 +147,12 @@ data:
 
     def status(ok, detail=""):
         return (f"{TOPIC}/status", json.dumps({"ok": ok, "detail": detail, "time": int(time.time())}), True)
+
+
+    def clear_live():
+        """Empty retained payloads delete the retained live topics, so a restarted HA (or tomorrow morning) never reads an old
+        bus position or ETA as current. stop/status/discovery stay."""
+        return [(f"{TOPIC}/{t}", "", True) for t in ("vehicles", "mine", "eta", "route")]
 
 
     def discovery():
@@ -477,7 +487,7 @@ data:
         last_fix = None
         stop_msg = [(f"{TOPIC}/stop", json.dumps({"lat": stop[0], "lon": stop[1], "bus": bus_id,
                                                   "run": (chosen or {}).get("run", ""), "time": (chosen or {}).get("time", "")}), True)] if stop else []
-        mqtt_publish(discovery() + stop_msg + [status(True, "listening")])
+        mqtt_publish(discovery() + stop_msg + clear_live() + [status(True, "listening")])  # clear: nothing left from an earlier run
         while time.time() < end:
             if time.time() - last_ping > 15:
                 ws.send(json.dumps({"type": 6}) + RS)
@@ -495,6 +505,10 @@ data:
                         if res.get("minutes") is not None:
                             out.append((f"{TOPIC}/eta", json.dumps({"minutes": res["minutes"], "arrives": res["arrives"],
                                                                      "state": res["state"], "time": int(time.time())}), True))
+                        else:  # passed the stop or off route: no ETA, so do not leave the last one standing
+                            out.append((f"{TOPIC}/eta", "", True))
+                        if not (res.get("route") and res["state"] in ("driving", "waiting", "at_stop")):
+                            out.append((f"{TOPIC}/route", "", True))
                         if res.get("route") and res["state"] in ("driving", "waiting", "at_stop"):
                             out.append((f"{TOPIC}/route", json.dumps({"coords": res["route"], "dist_m": res["remaining_m"],
                                                                        "dur_s": round((res.get("minutes") or 0) * 60),
@@ -550,7 +564,7 @@ data:
             return 0
         try:
             listen(sign_in())
-            mqtt_publish([status(True, "window finished")])
+            mqtt_publish(clear_live() + [status(True, "window finished")])
             return 0
         except Stop as e:
             detail = str(e)
@@ -558,7 +572,7 @@ data:
             detail = f"failed at {type(e).__name__}"
         log("run failed:", detail)
         try:
-            mqtt_publish([status(False, detail)])
+            mqtt_publish(clear_live() + [status(False, detail)])
         except Exception as e:
             log("status publish failed:", type(e).__name__)
         return 1
