@@ -97,7 +97,7 @@ spec:
         app: esphome
     spec:
       containers:
-      - image: docker.io/esphome/esphome:2026.10.2@sha256:c994a49a945094643b14c213bfd500a95ffed94cd68848772828192e126bd375
+      - image: docker.io/esphome/esphome:2026.12.1@sha256:b6b3e5196f1cf31bd8ea3223e45762b52aaca729a1b3e36284a4b28f21594f3e
         name: container
         ports:
         - containerPort: 6052
