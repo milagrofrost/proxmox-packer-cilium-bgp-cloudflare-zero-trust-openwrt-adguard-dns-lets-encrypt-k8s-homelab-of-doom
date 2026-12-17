@@ -98,7 +98,7 @@ spec:
     spec:
       hostNetwork: true
       containers:
-      - image: aceberg/watchyourlan:v2
+      - image: docker.io/aceberg/watchyourlan:2.1.4@sha256:f77532ca7c3c9a4398cb094df7674013a3d7fcf4699386f1e456c24df6fef00e
         name: container
         ports:
         - containerPort: 8840
