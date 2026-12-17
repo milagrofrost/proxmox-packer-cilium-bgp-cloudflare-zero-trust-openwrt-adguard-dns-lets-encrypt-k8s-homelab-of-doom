@@ -19,6 +19,17 @@ Entry format:
 
 ---
 
+### D11: Docs follow the cluster, not the other way round (2026-12-17)
+- Rule: change-the-rules
+- Decided by: owner
+- What: Deleted the unused `custom-ingresses` chart and its guide folder, and pointed the one link to it at the
+  `gateways` chart's README, which already covers the same ground. Added a line to AGENTS.md: if something is not
+  deployed and nothing needs it, delete it and fix the docs.
+- Why: The chart was never installed in the cluster; `gateways` manages all six proxies. Keeping it only because
+  a document mentioned it made the repo describe a cluster that does not exist.
+- Rule written: an AGENTS.md ground rule, not a governance rule. Deleting repo files goes through a pull request
+  the owner merges, so it needs no standing permission.
+
 ### D10: nginx proxies upgraded by hand with Helm (2026-12-17)
 - Rule: apply-by-hand
 - Decided by: owner (asked to see the diff first, then told the agent to run it)
