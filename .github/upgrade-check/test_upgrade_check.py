@@ -49,6 +49,12 @@ class Diff(unittest.TestCase):
         d = "+++ b/x.yaml\n-  image: {{ .Values.a }}\n+  image: {{ .Values.b }}\n"
         self.assertEqual(u.parse_diff(d), [])
 
+    def test_same_change_in_two_places_is_listed_once(self):
+        d = (f"+++ b/x.yaml\n-  image: a/b:1.0@{D1}\n+  image: a/b:1.1@{D2}\n"
+             f"-  image: a/b:1.0@{D1}\n+  image: a/b:1.1@{D2}\n"
+             f"+++ b/y.yaml\n-  image: a/b:1.0@{D1}\n+  image: a/b:1.1@{D2}\n")
+        self.assertEqual(len(u.parse_diff(d)), 1)
+
     def test_digest_only_change_is_kept(self):
         d = f"+++ b/x.yaml\n-  image: postgres:17@{D1}\n+  image: postgres:17@{D2}\n"
         self.assertEqual(len(u.parse_diff(d)), 1)
