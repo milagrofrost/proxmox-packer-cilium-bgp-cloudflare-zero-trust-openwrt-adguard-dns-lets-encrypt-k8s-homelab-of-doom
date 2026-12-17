@@ -30,9 +30,10 @@
 #       kubectl -n gatus create secret generic telegram --from-env-file=telegram.env
 #       kubectl -n gatus rollout restart deploy/deploy
 #
-# Status page: http://<address of the "service" Service>:8080 on the home network. Find the address on
-# the catalog page or with: kubectl -n gatus get svc service. It has no login and lists the whole
-# network, so it is not published through the Cloudflare tunnel.
+# Status page: https://gatus.frostbit.in, at home and through the Cloudflare tunnel, or
+# http://<address of the "service" Service>:8080 on the home network (see the catalog page, or
+# kubectl -n gatus get svc service). It has no login of its own and lists the whole network, so it must
+# stay behind the Cloudflare Access sign-in, like the catalog.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -40,6 +41,17 @@ metadata:
   labels: {app: gatus}
   annotations:
     catalog.frostbit.in/purpose: "Gatus: checks every service each minute, keeps the history and alerts on Telegram"
+---
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels: {app: gatus}
+  name: cloudflare-api-token-secret
+  namespace: gatus
 ---
 apiVersion: v1
 kind: PersistentVolume
@@ -433,3 +445,63 @@ spec:
       - {name: overrides, configMap: {name: overrides}}
       - {name: config, emptyDir: {sizeLimit: 8Mi}}
       - {name: data, persistentVolumeClaim: {claimName: nfs}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels: {app: gatus}
+  name: gateway
+  namespace: gatus
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: gatus.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: gatus.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-gatus
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels: {app: gatus}
+  name: route
+  namespace: gatus
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: gatus
+  rules:
+  - backendRefs:
+    - name: service
+      port: 8080
+    matches: null
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels: {app: gatus}
+  name: tunnel
+  namespace: gatus
+subjects:
+- name: gateway
+  spec:
+    fqdn: gatus.frostbit.in
+    target: http://cilium-gateway-gateway.gatus.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel

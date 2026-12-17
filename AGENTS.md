@@ -35,8 +35,9 @@ It is **public**.
   Copy the Gateway, HTTPRoute and TunnelBinding from `template/template.yaml`, so it is
   `<app>.frostbit.in` with a certificate, behind the Cloudflare Access sign-in. Put the external-dns
   annotation on the Gateway, not the Service, or two records fight over the name. Add the name to
-  `published:` in `.github/validate/rules.yaml`. An app that is deliberately home network only skips
-  the TunnelBinding; say why in the file.
+  `published:` in `.github/validate/rules.yaml`. Only the owner decides that an app is home network
+  only; an agent doesn't choose it as a safe default. When he does, skip the TunnelBinding and say in
+  the file that he asked and why. If he hasn't said, give it the name and the tunnel.
 - A web page that runs outside the cluster (the Pi, the Proxmox host, the router) goes in the
   [gateways chart](7-all-the-apps/gateways-with-https-backends/values.yaml) instead. That chart is
   applied by hand with `helm upgrade`, so say so in the pull request.
@@ -64,6 +65,14 @@ It is **public**.
   current rules before assuming a new name is protected, above all for an app with no login.
 - A test from the home network does not show what the internet sees. Check from outside, such as a
   phone with Wi-Fi off.
+- **Anything that speaks HTTP or HTTPS gets the same external setup**: a status page, a dashboard or an
+  API gets the Gateway, HTTPRoute and TunnelBinding from `template/template.yaml`, not just a LoadBalancer
+  address. Every published name is behind the Cloudflare Access sign-in by default. The home network
+  bypasses Access, so you can't prove it from here. The [Access check](.github/workflows/access-check.yml)
+  does: once a day, and when `7-all-the-apps/` changes, it asks each published name for its front page from
+  GitHub's network, signed out. It reads every `fqdn:` in the app files, so a new TunnelBinding is covered
+  automatically, and the log ends with a smiley only when every name asked for a sign-in. Run it after a
+  merge (`workflow_dispatch`) to get the proof.
 
 ## Oddities
 
