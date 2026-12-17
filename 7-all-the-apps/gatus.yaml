@@ -1,0 +1,435 @@
+# Gatus: checks every service in the cluster once a minute, keeps the history, shows a status page and
+# sends Telegram alerts. Apps added to the cluster later are picked up on their own.
+#
+# How the checks are made
+#   - The hand-written part (settings, alerts, and the machines outside the cluster) is the "config"
+#     ConfigMap below.
+#   - The rest is generated. A small script next to Gatus asks the catalog (catalog.yaml, which already
+#     reads the cluster) what services exist and writes one check for each port: a web page must connect and
+#     answer with anything below 500, everything else must accept a connection. Gatus reloads on its own, so a
+#     new app is watched within about two minutes and a removed one stops being watched.
+#   - It only rewrites the list when a change shows up on two polls in a row, and keeps the old list if
+#     the catalog can't be reached. Gatus restarts its checks on every reload, and alerts wait for three
+#     failures in a row, so needless rewrites would hide problems.
+#
+# Alerts: a check alerts after 3 failed checks in a row and says when it recovers. To watch something
+# without alerting, or to stop watching it, add its app name (as the catalog shows it), its namespace or
+# "namespace/service" to the "overrides" ConfigMap below. Add :port to pick one port, e.g. plex:8324.
+#   log_only: shown on the page, never messages you
+#   skip:     not checked at all
+#
+# What it can't see: things that run without a Service (CronJobs, workers), and anything that only
+# answers UDP. Machines outside the cluster are in the static list in "config".
+#
+# Before the first apply:
+#   - on the NFS server, create /nfsshare/apps/gatus owned by uid 1000
+#
+# Secret, created by hand after the apply and never committed. Without it Gatus still runs and shows the
+# page, it just can't message you. Use the same bot as the other alerts:
+#   a file telegram.env with lines token=... and chat_id=...
+#       kubectl -n gatus create secret generic telegram --from-env-file=telegram.env
+#       kubectl -n gatus rollout restart deploy/deploy
+#
+# Status page: http://<address of the "service" Service>:8080 on the home network. Find the address on
+# the catalog page or with: kubectl -n gatus get svc service. It has no login and lists the whole
+# network, so it is not published through the Cloudflare tunnel.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gatus
+  labels: {app: gatus}
+  annotations:
+    catalog.frostbit.in/purpose: "Gatus: checks every service each minute, keeps the history and alerts on Telegram"
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: nfs-gatus
+  labels: {app: gatus}
+spec:
+  accessModes: [ReadWriteMany]
+  capacity: {storage: 1Gi}
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: gatus, name: nfs}
+  nfs: {server: 10.10.101.210, path: /nfsshare/apps/gatus}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: nfs, namespace: gatus}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: nfs-gatus
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: config, namespace: gatus, labels: {app: gatus}}
+data:
+  config.yaml: |
+    # Hand-written part of the Gatus config. The generated checks are added to this.
+    # A bad reload keeps the old settings running rather than stopping Gatus.
+    skip-invalid-config-update: true
+    storage:
+      type: sqlite
+      path: /data/gatus.db
+      caching: true
+    web:
+      port: 8080
+    ui:
+      title: Homelab status
+      header: Homelab status
+      description: Everything running in the cluster, checked every minute
+    alerting:
+      telegram:
+        token: "${TELEGRAM_TOKEN}"
+        id: "${TELEGRAM_CHAT_ID}"
+        default-alert:
+          failure-threshold: 3
+          success-threshold: 2
+          send-on-resolved: true
+    # Machines outside the cluster.
+    endpoints:
+    - name: NFS server (shares)
+      group: Machines
+      url: tcp://10.10.101.210:2049
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+    - name: NFS server (SSH)
+      group: Machines
+      url: tcp://10.10.101.210:22
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+    - name: Proxmox host (SSH)
+      group: Machines
+      url: tcp://10.10.101.249:22
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+    - name: Router (SSH)
+      group: Machines
+      url: tcp://10.10.101.1:22
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: overrides, namespace: gatus, labels: {app: gatus}}
+data:
+  # Ports the cluster lists but nothing answers on, found the first time everything was checked.
+  # Skipped so they don't alert forever. Remove one if you fix the app and want it watched.
+  overrides.json: |
+    {"skip": ["plex:8324", "plex:32469", "mosquito:9001"], "log_only": []}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: gatus, labels: {app: gatus}}
+data:
+  discover.py: |
+    """Keeps Gatus's list of checks in step with what is running in the cluster.
+
+    Every minute it asks the catalog (which already reads the Kubernetes API) what services exist and
+    writes one Gatus check for each port. A web page must connect and answer with anything below 500
+    (a refused connection counts as status 0 in Gatus, so "below 500" alone would pass it); every other
+    port must accept a connection. Gatus reloads its config when this file changes, so a new
+    app gets watched within a couple of minutes with no edit anywhere. Removing an app removes its check.
+
+    Safe by design: if the catalog can't be reached the old list stays, and a change has to be seen on
+    two polls in a row before it is written, so one bad reply can't delete or flood the checks.
+    """
+    import json
+    import os
+    import re
+    import sys
+    import time
+    import urllib.request
+
+    CATALOG = os.environ.get("CATALOG_URL", "http://service.catalog.svc.cluster.local:8080/api")
+    OUT = os.environ.get("OUT", "/config/endpoints.yaml")  # JSON is valid YAML
+    STATIC_SRC = os.environ.get("STATIC_SRC", "/static/config.yaml")  # the hand-written settings and checks
+    STATIC_DST = os.environ.get("STATIC_DST", "/config/config.yaml")
+    OVERRIDES = os.environ.get("OVERRIDES", "/overrides/overrides.json")
+    EVERY = int(os.environ.get("EVERY", "60"))
+    INTERVAL = os.environ.get("CHECK_EVERY", "1m")
+    OWN_NAMESPACE = "gatus"
+
+
+    def load_overrides(path=None):
+        """{"skip": [...], "log_only": [...]}. See matches() for what a name can be."""
+        try:
+            with open(path or OVERRIDES) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return {"skip": set(), "log_only": set()}
+        return {k: {str(x) for x in data.get(k) or []} for k in ("skip", "log_only")}
+
+
+    def matches(names, row, port=None):
+        """Does an override name this row? It can name the app, the namespace, namespace/service,
+        or any of those with :port added to pick one port."""
+        who = {row["app"], row["namespace"], f'{row["namespace"]}/{row["service"]}'}
+        if port is not None:
+            who |= {f"{w}:{port}" for w in list(who)}
+        return bool(names & who)
+
+
+    def key_of(group, name):
+        """Stricter than Gatus's own key, so two checks that differ only in punctuation still count as a clash."""
+        return re.sub(r"[^a-z0-9]+", "-", f"{group}_{name}".lower())
+
+
+    def build(rows, overrides):
+        """Catalog rows -> Gatus endpoints. Same input always gives the same output."""
+        endpoints, seen = [], set()
+        for r in sorted(rows, key=lambda r: (r["app"], r["namespace"], r["service"], str(r["ports"]))):
+            ns = r["namespace"]
+            if ns == OWN_NAMESPACE or matches(overrides["skip"], r):
+                continue
+            protocol = str(r["protocol"]).upper()
+            if "PASSIVE" in protocol or protocol in ("UDP", "SCTP"):
+                continue  # can't be checked with a connection
+            if r.get("address"):
+                host = r["address"]  # what the rest of the network connects to
+            elif r.get("urls"):
+                host = f'{r["service"]}.{ns}.svc.cluster.local'  # reached only through a route
+            else:
+                continue  # NodePort or a load balancer without an address: the port number would be wrong
+            web = bool(r.get("web")) and protocol.startswith("HTTP")
+            for token in str(r["ports"]).split(","):
+                token = token.strip()
+                if not token.isdigit():
+                    continue  # a range, such as FTP's passive ports
+                port = int(token)
+                if matches(overrides["skip"], r, port):
+                    continue
+                if web:
+                    scheme = "https" if protocol.startswith("HTTPS") else "http"
+                    name = f"{scheme.upper()} {port}"
+                    endpoint = {"url": f"{scheme}://{host}:{port}", "conditions": ["[CONNECTED] == true", "[STATUS] < 500"]}
+                    if scheme == "https":
+                        endpoint["client"] = {"insecure": True}  # internal certificates
+                else:
+                    name = f"{str(r['protocol']).split(' (')[0]} {port}"
+                    endpoint = {"url": f"tcp://{host}:{port}", "conditions": ["[CONNECTED] == true"]}
+                group = r["app"]
+                if key_of(group, name) in seen:
+                    name = f'{name} ({r["service"]})'
+                if key_of(group, name) in seen:
+                    continue
+                seen.add(key_of(group, name))
+                endpoint.update({"name": name, "group": group, "interval": INTERVAL})
+                if not matches(overrides["log_only"], r, port):
+                    endpoint["alerts"] = [{"type": "telegram"}]
+                endpoints.append(dict(sorted(endpoint.items(), key=lambda kv: (kv[0] != "name", kv[0] != "group", kv[0]))))
+        return endpoints
+
+
+    def render(endpoints):
+        return json.dumps({"endpoints": endpoints}, indent=1) + "\n"
+
+
+    def fetch(url=None):
+        with urllib.request.urlopen(url or CATALOG, timeout=10) as response:
+            data = json.load(response)
+        rows = data["services"]
+        if not isinstance(rows, list):
+            raise ValueError("services is not a list")
+        return rows
+
+
+    def read(path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return None
+
+
+    def write(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)  # Gatus never sees a half-written file
+
+
+    def names(text):
+        try:
+            return {f'{e["group"]}/{e["name"]}' for e in json.loads(text)["endpoints"]}
+        except (TypeError, ValueError, KeyError):
+            return set()
+
+
+    def step(state, rows, overrides, path=None):
+        """One poll. Returns a message when the file was written. Writing only on a real change matters:
+        Gatus restarts its checks on every reload, which would reset the failure counts that alerts wait for."""
+        path = path or OUT
+        text = render(build(rows, overrides))
+        current = read(path)
+        if text == current:
+            state["pending"] = None
+            return None
+        if current is not None and state.get("pending") != text:
+            state["pending"] = text  # wait for the next poll to agree
+            return None
+        before, after = names(current or ""), names(text)
+        write(path, text)
+        state["pending"] = None
+        return f"wrote {len(after)} checks (+{len(after - before)} -{len(before - after)})"
+
+
+    def sync_static(src=None, dst=None):
+        """Copy the hand-written config next to the generated one. Gatus reads every .yaml under /config, and a
+        ConfigMap mounted there would show up twice (Kubernetes keeps a hidden copy of each file), so it is
+        mounted elsewhere and copied here instead."""
+        src, dst = src or STATIC_SRC, dst or STATIC_DST
+        text = read(src)
+        if text is not None and text != read(dst):
+            write(dst, text)
+            return "updated the settings"
+        return None
+
+
+    def once():
+        """Make sure a file exists before Gatus starts. An empty list is fine; the loop fills it in."""
+        state = {}
+        sync_static()
+        for attempt in range(6):
+            try:
+                rows = fetch()
+                state["pending"] = render(build(rows, load_overrides()))  # skip the two-poll wait on first write
+                print(step(state, rows, load_overrides()) or "up to date", flush=True)
+                return
+            except Exception as error:
+                print("catalog not ready:", error, flush=True)
+                time.sleep(5)
+        if read(OUT) is None:
+            write(OUT, render([]))
+            print("started with no auto checks", flush=True)
+
+
+    def loop():
+        state = {}
+        while True:
+            try:
+                message = sync_static()
+                if message:
+                    print(message, flush=True)
+            except Exception as error:
+                print("couldn't copy the settings:", error, flush=True)
+            try:
+                message = step(state, fetch(), load_overrides())
+                if message:
+                    print(message, flush=True)
+            except Exception as error:
+                print("catalog unreachable, keeping the old checks:", error, flush=True)
+            time.sleep(EVERY)
+
+
+    def reload_on_change():
+        """Start again when a merged change updates this file."""
+        started = os.stat(__file__).st_mtime
+        while True:
+            time.sleep(30)
+            if os.stat(__file__).st_mtime != started:
+                os.execv(sys.executable, [sys.executable, __file__])
+
+
+    if __name__ == "__main__":
+        if sys.argv[1:] == ["once"]:
+            once()
+        else:
+            import threading
+            threading.Thread(target=reload_on_change, daemon=True).start()
+            loop()
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service
+  namespace: gatus
+  labels: {app: gatus, service-type: internal}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  selector: {app: gatus}
+  ports:
+  - {name: gatus, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy
+  namespace: gatus
+  labels: {app: gatus}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # one writer to the history database
+  selector:
+    matchLabels: {app: gatus}
+  template:
+    metadata:
+      labels: {app: gatus}
+    spec:
+      automountServiceAccountToken: false  # nothing here talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+      # Gatus won't start without a config, so make the first one before it does.
+      - name: seed
+        image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        command: [python, -u, /code/discover.py, once]
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+        - {name: static, mountPath: /static, readOnly: true}
+        - {name: overrides, mountPath: /overrides, readOnly: true}
+        - {name: config, mountPath: /config}
+      containers:
+      - name: gatus
+        image: ghcr.io/twin/gatus:v5.38.0@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
+        env:
+        - {name: GATUS_CONFIG_PATH, value: /config}
+        - name: TELEGRAM_TOKEN
+          valueFrom: {secretKeyRef: {name: telegram, key: token, optional: true}}
+        - name: TELEGRAM_CHAT_ID
+          valueFrom: {secretKeyRef: {name: telegram, key: chat_id, optional: true}}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: {path: /health, port: 8080}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources:
+          requests: {cpu: 20m, memory: 64Mi}
+          limits: {memory: 256Mi}
+        volumeMounts:
+        - {name: config, mountPath: /config, readOnly: true}
+        - {name: data, mountPath: /data}
+      # Keeps the generated checks and the hand-written config current.
+      - name: discover
+        image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        command: [python, -u, /code/discover.py]
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources:
+          requests: {cpu: 5m, memory: 24Mi}
+          limits: {memory: 64Mi}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+        - {name: static, mountPath: /static, readOnly: true}
+        - {name: overrides, mountPath: /overrides, readOnly: true}
+        - {name: config, mountPath: /config}
+      volumes:
+      - {name: code, configMap: {name: code}}
+      - {name: static, configMap: {name: config}}
+      - {name: overrides, configMap: {name: overrides}}
+      - {name: config, emptyDir: {sizeLimit: 8Mi}}
+      - {name: data, persistentVolumeClaim: {claimName: nfs}}

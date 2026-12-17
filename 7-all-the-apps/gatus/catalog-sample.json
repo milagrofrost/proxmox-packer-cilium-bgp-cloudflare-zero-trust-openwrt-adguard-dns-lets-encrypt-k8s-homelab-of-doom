@@ -1,0 +1,154 @@
+{
+ "services": [
+  {
+   "app": "argocd",
+   "namespace": "argocd",
+   "service": "argocd-server",
+   "address": "10.10.100.45",
+   "ports": "80, 443",
+   "protocol": "HTTP",
+   "web": true,
+   "urls": [
+    "https://example.invalid"
+   ]
+  },
+  {
+   "app": "c30",
+   "namespace": "default",
+   "service": "external-c30",
+   "address": "10.10.100.36",
+   "ports": "8006",
+   "protocol": "HTTP",
+   "web": true,
+   "urls": [
+    "https://example.invalid"
+   ]
+  },
+  {
+   "app": "ftp",
+   "namespace": "ftp",
+   "service": "service",
+   "address": "10.10.100.17",
+   "ports": "21",
+   "protocol": "FTP",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "ftp",
+   "namespace": "ftp",
+   "service": "service",
+   "address": "10.10.100.17",
+   "ports": "30000-30009",
+   "protocol": "FTP (passive data)",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "gdrive (pages)",
+   "namespace": "gdrive",
+   "service": "pages",
+   "address": "",
+   "ports": "80",
+   "protocol": "HTTP",
+   "web": true,
+   "urls": [
+    "https://example.invalid"
+   ]
+  },
+  {
+   "app": "homeass",
+   "namespace": "homeass",
+   "service": "service",
+   "address": "10.10.100.4",
+   "ports": "8123",
+   "protocol": "HTTP",
+   "web": true,
+   "urls": [
+    "https://example.invalid"
+   ]
+  },
+  {
+   "app": "minecraft-hub",
+   "namespace": "minecraft-hub",
+   "service": "service",
+   "address": "10.10.100.38",
+   "ports": "25565",
+   "protocol": "Minecraft Java",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "mosquito",
+   "namespace": "mosquito",
+   "service": "service",
+   "address": "10.10.200.232",
+   "ports": "1883",
+   "protocol": "MQTT",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "mosquito",
+   "namespace": "mosquito",
+   "service": "service",
+   "address": "10.10.200.232",
+   "ports": "9001",
+   "protocol": "MQTT over WebSocket",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "ollama",
+   "namespace": "ollama",
+   "service": "service",
+   "address": "10.10.100.23",
+   "ports": "11434",
+   "protocol": "HTTP API",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "plex",
+   "namespace": "plex",
+   "service": "service",
+   "address": "10.10.100.19",
+   "ports": "32400",
+   "protocol": "HTTP (Plex)",
+   "web": true,
+   "urls": []
+  },
+  {
+   "app": "plex",
+   "namespace": "plex",
+   "service": "service",
+   "address": "10.10.100.19",
+   "ports": "32469",
+   "protocol": "DLNA",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "plex",
+   "namespace": "plex",
+   "service": "service",
+   "address": "10.10.100.19",
+   "ports": "8324",
+   "protocol": "Plex companion",
+   "web": false,
+   "urls": []
+  },
+  {
+   "app": "screenhub",
+   "namespace": "screenhub",
+   "service": "screenhub",
+   "address": "10.10.100.35",
+   "ports": "8080",
+   "protocol": "HTTP",
+   "web": true,
+   "urls": [
+    "https://example.invalid"
+   ]
+  }
+ ]
+}
