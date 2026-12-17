@@ -30,7 +30,6 @@ NO_SCHEMA = "TunnelBinding,ClusterTunnel,CustomResourceDefinition,Kustomization"
 
 CHARTS = [
     "7-all-the-apps/gateways-with-https-backends",
-    "6-extracurriculars/internal-app-external-access/custom-ingresses",
 ]
 # Not manifests until something fills them in.
 NOT_YAML_YET = [f"{chart}/templates/" for chart in CHARTS] + ["7-all-the-apps/template/"]

@@ -24,6 +24,9 @@ It is **public**.
   `semaphore/settings.json` too (see [semaphore/README.md](semaphore/README.md)). A pull request that
   touches these folders runs the [Hosts](.github/workflows/hosts.yml) checks.
 
+- **The repo describes the cluster as it is.** If something is not deployed and nothing needs it, delete it
+  and fix the docs that mention it. Don't keep things because a doc points at them.
+
 ## Adding or changing an app (`7-all-the-apps/`)
 
 - **One file per app, named after it**, such as `homeass.yaml`: Namespace, Secret, Service, PV, PVC,

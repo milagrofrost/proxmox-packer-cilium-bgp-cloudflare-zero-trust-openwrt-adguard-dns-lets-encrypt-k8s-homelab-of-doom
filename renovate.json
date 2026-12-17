@@ -8,8 +8,7 @@
   ],
   "kubernetes": {
     "managerFilePatterns": [
-      "/^7-all-the-apps/.+\\.ya?ml$/",
-      "/^6-extracurriculars/internal-app-external-access/custom-ingresses/templates/.+\\.yaml$/"
+      "/^7-all-the-apps/.+\\.ya?ml$/"
     ]
   },
   "ignorePaths": [
