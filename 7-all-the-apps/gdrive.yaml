@@ -772,7 +772,7 @@ spec:
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
       containers:
       - name: dashboard
-        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        image: docker.io/library/python:3.14.11-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
         command: [python, -B, -u, /code/dashboard.py]
         ports: [{containerPort: 8080}]
         readinessProbe: {httpGet: {path: /healthz, port: 8080}}
@@ -811,7 +811,7 @@ spec:
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
       containers:
       - name: checker
-        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        image: docker.io/library/python:3.14.11-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
         command: [python, -B, -u, /code/checker.py]
         env:
         - {name: TZ, value: America/New_York}
@@ -896,7 +896,7 @@ spec:
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
       containers:
       - name: pages
-        image: docker.io/library/python:3.14.11-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+        image: docker.io/library/python:3.14.11-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
         command: [python, -B, -u, -m, http.server, "8080", --directory, /pages]
         ports: [{containerPort: 8080}]
         readinessProbe: {httpGet: {path: /privacy.html, port: 8080}}
