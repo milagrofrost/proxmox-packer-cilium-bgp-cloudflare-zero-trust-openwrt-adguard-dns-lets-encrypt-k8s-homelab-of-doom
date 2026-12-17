@@ -64,6 +64,14 @@ It is **public**.
   current rules before assuming a new name is protected, above all for an app with no login.
 - A test from the home network does not show what the internet sees. Check from outside, such as a
   phone with Wi-Fi off.
+- **Anything that speaks HTTP or HTTPS gets the same external setup**: a status page, a dashboard or an
+  API gets the Gateway, HTTPRoute and TunnelBinding from `template/template.yaml`, not just a LoadBalancer
+  address. Every published name is behind the Cloudflare Access sign-in by default. The home network
+  bypasses Access, so you can't prove it from here. The [Access check](.github/workflows/access-check.yml)
+  does: once a day, and when `7-all-the-apps/` changes, it asks each published name for its front page from
+  GitHub's network, signed out. It reads every `fqdn:` in the app files, so a new TunnelBinding is covered
+  automatically, and the log ends with a smiley only when every name asked for a sign-in. Run it after a
+  merge (`workflow_dispatch`) to get the proof.
 
 ## Oddities
 
