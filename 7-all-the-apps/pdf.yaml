@@ -97,7 +97,7 @@ spec:
         app: pdf
     spec:
       containers:
-      - image: docker.io/frooodle/s-pdf:3.2.2@sha256:c6872dd056b0046a14c5de1e9970283e7f1e1ff685bb08090c6b37a231127d31
+      - image: docker.io/frooodle/s-pdf:3.6.1@sha256:50d14668b3354152f5f8ed50be3daef98225cf6266a9531c131f15f580281055
         name: container
         ports:
         - containerPort: 8080
