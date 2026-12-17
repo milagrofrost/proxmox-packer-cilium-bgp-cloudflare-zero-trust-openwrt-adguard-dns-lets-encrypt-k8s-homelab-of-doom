@@ -76,7 +76,7 @@ To check it, send a test notice (the first line is the template, then an app) an
 nothing arrives:
 
     kubectl -n argocd exec deploy/argocd-notifications-controller -- \
-      argocd admin notifications template notify app-degraded gatus --recipient webhook:homeass
+      argocd admin notifications template notify app-degraded gatus --recipient homeass
     kubectl -n argocd logs deploy/argocd-notifications-controller
 
 Things to know:
