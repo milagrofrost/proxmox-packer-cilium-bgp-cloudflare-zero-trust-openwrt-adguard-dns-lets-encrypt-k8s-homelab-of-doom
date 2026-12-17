@@ -42,9 +42,6 @@ exceptions:
   # Not pinned to a version and digest, so Renovate can't offer updates.
   image:
   - 7-all-the-apps/draw.yaml docker.io/excalidraw/excalidraw@sha256:f7ee194addd607bf831d2af0f0a34463dd4225e426cf35199ef0b12a803398e9
-  - 7-all-the-apps/ftp.yaml docker.io/gists/pure-ftpd@sha256:4de79a4a576cd428818b1938e96ef92cd14c4b732dc762efaec16b87e2049fff
-  - 7-all-the-apps/lan.yaml aceberg/watchyourlan:v2
-  - 7-all-the-apps/mosquito.yaml eclipse-mosquitto:1.6.14
   - 7-all-the-apps/smb.yaml docker.io/dperson/samba@sha256:66088b78a19810dd1457a8f39340e95e663c728083efa5fe7dc0d40b2478e869
   # Older apps without the catalog annotation.
   purpose:

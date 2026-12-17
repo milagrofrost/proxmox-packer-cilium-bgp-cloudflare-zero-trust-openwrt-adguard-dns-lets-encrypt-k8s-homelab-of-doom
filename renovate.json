@@ -67,6 +67,80 @@
         "docker.io/boredazfcuk/icloudpd"
       ],
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)_\\d{2}-\\d{2}-\\d{4}$"
+    },
+    {
+      "description": "Tier 1, stateless: patch, minor and digest updates merge themselves once Validate passes and the release is 3 days old. Merging deploys, so only apps with no data that matters are listed.",
+      "matchPackageNames": [
+        "ghcr.io/schlagmichdoch/pairdrop",
+        "docker.io/frooodle/s-pdf",
+        "docker.io/linuxserver/code-server",
+        "docker.io/linuxserver/speedtest-tracker",
+        "docker.io/favonia/cloudflare-ddns",
+        "docker.io/aceberg/watchyourlan",
+        "ghcr.io/twin/gatus",
+        "docker.io/jlesage/qdirstat",
+        "docker.io/rclone/rclone",
+        "mcr.microsoft.com/playwright/python",
+        "docker.io/library/python"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor",
+        "digest"
+      ],
+      "automerge": true,
+      "minimumReleaseAge": "3 days",
+      "addLabels": [
+        "tier-1-auto"
+      ]
+    },
+    {
+      "description": "Scripts run on these, and a new minor of the language or browser can break them. Minor stays a manual pull request.",
+      "matchPackageNames": [
+        "docker.io/library/python",
+        "mcr.microsoft.com/playwright/python"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Tier 2, small data: patch and digest updates merge themselves after 3 days. Minor versions get a pull request to read.",
+      "matchPackageNames": [
+        "docker.io/dgtlmoon/changedetection.io",
+        "docker.io/esphome/esphome",
+        "ghcr.io/open-webui/open-webui",
+        "docker.io/ollama/ollama",
+        "docker.io/netatalk/netatalk",
+        "ghcr.io/netbootxyz/netbootxyz"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "digest"
+      ],
+      "automerge": true,
+      "minimumReleaseAge": "3 days",
+      "addLabels": [
+        "tier-2-patch-auto"
+      ]
+    },
+    {
+      "description": "Tier 3, data that matters: never merges itself. Read the release notes first. See UPDATES.md for which of these wait for Sync.",
+      "matchPackageNames": [
+        "docker.io/homeassistant/home-assistant",
+        "docker.io/linuxserver/plex",
+        "docker.io/pickles4evaaaa/mybibliotheca",
+        "docker.io/library/postgres",
+        "docker.io/library/redis",
+        "docker.io/library/eclipse-mosquitto",
+        "docker.io/boredazfcuk/icloudpd",
+        "docker.io/itzg/minecraft-server"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "tier-3-stateful"
+      ]
     }
   ]
 }
