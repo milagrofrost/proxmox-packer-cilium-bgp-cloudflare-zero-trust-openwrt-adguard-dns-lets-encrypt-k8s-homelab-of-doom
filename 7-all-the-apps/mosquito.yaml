@@ -127,7 +127,7 @@ spec:
         app: mosquito
     spec:
       containers:
-      - image: docker.io/library/eclipse-mosquitto:1.6.14@sha256:a7f643614a52a5f132c59e0900715f2da667532d05151e61f133578f0101bfbd
+      - image: docker.io/library/eclipse-mosquitto:1.6.15@sha256:c9007ecf0e35a14035ef2ad8209aa589bfbd2c67d77b94daf97e98fd2e5ec571
         name: container
         ports:
           - containerPort: 1883
