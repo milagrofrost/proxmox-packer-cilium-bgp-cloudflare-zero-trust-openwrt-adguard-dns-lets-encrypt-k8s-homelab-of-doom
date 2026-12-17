@@ -29,7 +29,7 @@ spec:
     spec:
       containers:
       - name: nginx
-        image: docker.io/library/nginx:1.31.8@sha256:165ddde8751e75a1c907d24ef10d9f6deb08b57e0fe56caf67512486aff76d82
+        image: docker.io/library/nginx:1.31.11@sha256:cacb487b866d9ff19a3c0080eff3cd5279eb9fdf7cb87a8d7b2a48670c558d05
         ports:
         - containerPort: {{ $value.port }}
         volumeMounts:
