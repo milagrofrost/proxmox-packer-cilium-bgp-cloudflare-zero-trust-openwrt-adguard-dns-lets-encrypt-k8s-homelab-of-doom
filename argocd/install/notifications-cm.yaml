@@ -87,7 +87,7 @@ data:
       triggers:
       - on-degraded-after-upgrade
     - recipients:
-      - webhook:homeass
+      - homeass
       triggers:
       - on-upgraded
       - on-degraded
