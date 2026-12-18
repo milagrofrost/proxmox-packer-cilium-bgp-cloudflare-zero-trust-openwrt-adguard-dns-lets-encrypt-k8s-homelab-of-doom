@@ -141,6 +141,13 @@
         "docker.io/jlesage/qdirstat"
       ],
       "allowedVersions": "!/^v26\\.12\\.1$/"
+    },
+    {
+      "description": "Auto-revert: v26.11.3 of dir was Degraded after it deployed on 2026-12-18. Remove this rule once a fix is out.",
+      "matchPackageNames": [
+        "docker.io/jlesage/qdirstat"
+      ],
+      "allowedVersions": "!/^v26\\.11\\.3$/"
     }
   ]
 }
