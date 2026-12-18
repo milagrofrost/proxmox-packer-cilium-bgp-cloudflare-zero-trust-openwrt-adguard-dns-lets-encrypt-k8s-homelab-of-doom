@@ -398,7 +398,7 @@ spec:
       initContainers:
       # Gatus won't start without a config, so make the first one before it does.
       - name: seed
-        image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        image: docker.io/library/python:3.15.2-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
         command: [python, -u, /code/discover.py, once]
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
         volumeMounts:
@@ -428,7 +428,7 @@ spec:
         - {name: data, mountPath: /data}
       # Keeps the generated checks and the hand-written config current.
       - name: discover
-        image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        image: docker.io/library/python:3.15.2-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79
         command: [python, -u, /code/discover.py]
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
         resources:
