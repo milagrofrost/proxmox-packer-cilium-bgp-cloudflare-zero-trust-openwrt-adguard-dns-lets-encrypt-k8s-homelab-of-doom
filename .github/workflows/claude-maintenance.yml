@@ -92,6 +92,17 @@ jobs:
           ref: ${{ steps.pr.outputs.sha }}
           fetch-depth: 0
 
+      # The rules the bot follows come from main, never from the branch it is judging. A Renovate branch can
+      # be older than the rulebook, and no branch may change the rules that are applied to it.
+      - name: Use the rules from main
+        run: |
+          git fetch --depth=1 origin main
+          paths=".github/agents .github/validate governance GOVERNANCE.md AGENTS.md CLAUDE.md UPDATES.md renovate.json"
+          rm -rf $paths
+          git checkout FETCH_HEAD -- $paths
+          test -f .github/agents/maintenance-bot.agent.md
+          test -f governance/rules.yaml
+
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
