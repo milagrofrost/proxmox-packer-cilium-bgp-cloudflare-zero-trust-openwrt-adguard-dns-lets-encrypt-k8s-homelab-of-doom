@@ -136,18 +136,11 @@
       ]
     },
     {
-      "description": "Auto-revert: v26.12.1 of dir was Degraded after it deployed on 2026-12-17. Remove this rule once a fix is out.",
+      "description": "dir: jlesage/qdirstat v26.11.3 and newer (baseimage 4.15) symlink /etc/passwd and /etc/group to /tmp, which containerd 2.2.1 on the nodes cannot start (containerd issue 12683, fixed in 2.2.3). Only v26.00 to v26.10 are offered. Remove this rule after the nodes run containerd 2.2.3 or newer.",
       "matchPackageNames": [
         "docker.io/jlesage/qdirstat"
       ],
-      "allowedVersions": "!/^v26\\.12\\.1$/"
-    },
-    {
-      "description": "Auto-revert: v26.11.3 of dir was Degraded after it deployed on 2026-12-18. Remove this rule once a fix is out.",
-      "matchPackageNames": [
-        "docker.io/jlesage/qdirstat"
-      ],
-      "allowedVersions": "!/^v26\\.11\\.3$/"
+      "allowedVersions": "/^v26\\.(0\\d|10)\\./"
     }
   ]
 }
