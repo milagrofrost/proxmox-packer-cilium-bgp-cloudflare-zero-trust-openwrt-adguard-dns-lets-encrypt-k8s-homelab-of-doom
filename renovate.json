@@ -136,11 +136,11 @@
       ]
     },
     {
-      "description": "dir: jlesage/qdirstat v26.11.3 and newer (baseimage 4.15) symlink /etc/passwd and /etc/group to /tmp, which containerd 2.2.1 on the nodes cannot start (containerd issue 12683, fixed in 2.2.3). Only v26.00 to v26.10 are offered. Remove this rule after the nodes run containerd 2.2.3 or newer.",
+      "description": "dir: jlesage/qdirstat v26.11.3 and newer (baseimage 4.15) symlink /etc/passwd and /etc/group to /tmp, which containerd 2.2.1 on the nodes cannot start (containerd issue 12683, fixed in 2.2.3). Only v26.00 to v26.05 are offered (v26.09.1 fails too; v26.07 and v26.08 are untested). Remove this rule after the nodes run containerd 2.2.3 or newer.",
       "matchPackageNames": [
         "docker.io/jlesage/qdirstat"
       ],
-      "allowedVersions": "/^v26\\.(0\\d|10)\\./"
+      "allowedVersions": "/^v26\\.0[0-5]\\./"
     }
   ]
 }
