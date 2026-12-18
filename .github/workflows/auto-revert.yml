@@ -75,12 +75,12 @@ jobs:
       - name: Decide
         id: plan
         run: |
-          python3 .github/auto-revert/auto_revert.py --app "$APP" --revision "$REVISION" | tee plan.json
-          echo "action=$(python3 -c 'import json; print(json.load(open("plan.json"))["action"])')" >> "$GITHUB_OUTPUT"
+          python3 .github/auto-revert/auto_revert.py --app "$APP" --revision "$REVISION" | tee "$RUNNER_TEMP/plan.json"
+          echo "action=$(python3 -c 'import json,os; print(json.load(open(os.path.join(os.environ["RUNNER_TEMP"],"plan.json")))["action"])')" >> "$GITHUB_OUTPUT"
           {
             echo "### Auto-revert of \`$APP\`"
             echo '```json'
-            cat plan.json
+            cat "$RUNNER_TEMP/plan.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Stop if one is already open for this app
@@ -92,14 +92,15 @@ jobs:
       - name: Open the revert pull request
         if: steps.plan.outputs.action == 'revert' && env.DRY_RUN != 'true' && steps.open.outputs.already == '0'
         run: |
-          python3 .github/auto-revert/auto_revert.py --app "$APP" --revision "$REVISION" --apply > applied.json
-          commit=$(python3 -c 'import json; print(json.load(open("applied.json"))["commit"][:9])')
-          subject=$(python3 -c 'import json; print(json.load(open("applied.json"))["subject"])')
+          python3 .github/auto-revert/auto_revert.py --app "$APP" --revision "$REVISION" --apply > "$RUNNER_TEMP/applied.json"
+          commit=$(python3 -c 'import json,os; print(json.load(open(os.path.join(os.environ["RUNNER_TEMP"],"applied.json")))["commit"][:9])')
+          subject=$(python3 -c 'import json,os; print(json.load(open(os.path.join(os.environ["RUNNER_TEMP"],"applied.json")))["subject"])')
           branch="auto-revert/$APP-$commit"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add -A
+          # Only the files the script edits. Scratch files live in $RUNNER_TEMP, outside the checkout.
+          git add 7-all-the-apps renovate.json
           git commit -m "Revert $APP to its previous version" -m "Argo CD reported $APP Degraded after $commit ($subject). This restores the file as it was before that change and tells Renovate to skip that version."
           git push origin "$branch"
           gh label create auto-revert --color B60205 --description "Opened by the auto-revert workflow" --force
@@ -110,7 +111,7 @@ jobs:
             echo "- This restores \`7-all-the-apps/$APP.yaml\` to how it was just before, and adds a \`renovate.json\` rule so Renovate does not offer that version again (remove the rule once a fix is out)."
             echo "- Merging deploys the old version. $APP keeps no data that a new version could have changed (see STATEFUL in \`.github/auto-revert/auto_revert.py\`), but check anyway."
             echo "- If it was not the upgrade that broke it, close this pull request."
-          } > body.md
-          gh pr create --title "Revert $APP to its previous version" --body-file body.md --label auto-revert --assignee "${{ github.repository_owner }}" --base main --head "$branch"
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --title "Revert $APP to its previous version" --body-file "$RUNNER_TEMP/body.md" --label auto-revert --assignee "${{ github.repository_owner }}" --base main --head "$branch"
           # Merges itself once Validate passes, but only if the repository allows auto-merge.
           gh pr merge "$branch" --auto --squash || echo "Auto-merge is not available; the pull request waits for you."
