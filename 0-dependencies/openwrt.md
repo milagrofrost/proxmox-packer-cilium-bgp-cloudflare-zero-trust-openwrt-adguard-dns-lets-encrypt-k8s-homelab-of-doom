@@ -85,3 +85,23 @@ protocol bgp k8sw2 {
 ## AdGuard Troubleshooting
 Where the external-dns k8s provider makes it's DNS rewrites
 http://ROUTER_IP:8080/#custom_rules
+
+## Who is using the internet connection
+Packages: `nlbwmon`, `luci-app-nlbwmon`, `vnstat2`, `luci-app-vnstat2`.
+
+**Look:** LuCI, *Network > Bandwidth* (per device and per kind of traffic) and
+*Network > vnStat* (totals by hour, day and month). From a shell: `nlbw -c show -g ip` (per device),
+`nlbw -c show -g ip,layer7` or `vnstat -i eth1 -d` (WAN totals per day).
+
+**Set up as:**
+- `nlbwmon` counts only traffic that leaves the local networks (`local_network` in
+  `/etc/config/nlbwmon`). It keeps one database per month.
+- `vnstat` watches `br-lan` (the LAN side) and `eth1` (the WAN port, so what the provider sees).
+- Both databases are in `/root/netmon/`, **not** the default `/var/lib/...`: on OpenWrt `/var` is
+  `/tmp`, so the history was lost at every reboot. `nlbwmon` commits every hour, `vnstat` saves every
+  30 minutes (`SaveInterval` in `/etc/vnstat.conf`), to keep SD card writes small.
+
+**It can stop counting without saying so.** `nlbwmon` ran for 7 months with an empty database
+(`nlbw -c json -g ip` shows `"data":[]`) and the months in `/root/netmon/nlbwmon/` were 36 bytes.
+`/etc/init.d/nlbwmon restart` fixed it on 2026-12-19. If a month is empty or the page shows nothing,
+restart it. The cause was not found.
