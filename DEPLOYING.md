@@ -15,6 +15,7 @@ straight after; the nightly check below notices when you forget.
 | Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook in [proxmox-host](proxmox-host) | Semaphore: nightly dry run |
 | Backup check, config backup | Proxmox host | [proxmox-host](proxmox-host) | Ansible playbook | same |
 | Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
+| Weekly image clean-up | The 3 Kubernetes nodes | [k8s-nodes](k8s-nodes) | Ansible playbook | not yet: needs a Semaphore template |
 | Database copies | Control plane (k8s-m1) | [k8s-m1](k8s-m1) | By hand, no playbook yet | the daily backup check reads its status file |
 | Semaphore itself | Raspberry Pi | [semaphore](semaphore) | `install.sh`, once | its backup is checked daily |
 
