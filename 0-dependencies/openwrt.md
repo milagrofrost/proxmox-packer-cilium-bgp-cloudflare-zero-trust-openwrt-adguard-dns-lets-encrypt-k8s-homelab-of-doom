@@ -105,3 +105,11 @@ Packages: `nlbwmon`, `luci-app-nlbwmon`, `vnstat2`, `luci-app-vnstat2`.
 (`nlbw -c json -g ip` shows `"data":[]`) and the months in `/root/netmon/nlbwmon/` were 36 bytes.
 `/etc/init.d/nlbwmon restart` fixed it on 2026-12-19. If a month is empty or the page shows nothing,
 restart it. The cause was not found.
+
+**The cluster page (`netmon.frostbit.in`, `7-all-the-apps/netmon.yaml`)** reads these through a read-only
+`rpcd` login. On the router, by hand (they are not deployed from this repo):
+- `/etc/config/rpcd` has `config login 'netmon'` with a password hash (`uhttpd -m <password>`) and
+  `list read 'netmon'`. The password goes only into the cluster's `router` Secret (`kubectl -n netmon create secret ...`).
+- `/usr/share/rpcd/acl.d/netmon.json` lets that login run only `/usr/sbin/nlbw -c json *` and
+  `/usr/bin/vnstat --json *`, and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
+- Check: logging in with an empty password must fail, and `nlbw -c commit` or `ls` through it must be refused.

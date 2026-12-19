@@ -1,0 +1,429 @@
+# netmon: a page showing who uses the internet connection, read from the router (nlbwmon and vnstat).
+#
+# Every minute a small pod logs in to the router as a read-only user, asks nlbwmon and vnstat for their numbers
+# and draws a page: devices, kinds of traffic and totals by day, for the internet side (the WAN port) and the home
+# side. It keeps nothing on disk. If the router can't be reached the page keeps the last numbers and says how old
+# they are; if nlbwmon has stopped counting (it once did, for months) the page says so.
+#
+# What the router allows: the `netmon` login in /etc/config/rpcd with /usr/share/rpcd/acl.d/netmon.json may only run
+# `nlbw -c json ...`, `vnstat --json ...` and read /tmp/dhcp.leases. Both files live on the router and are set up by
+# hand; see 0-dependencies/openwrt.md. The pod talks to https://10.10.101.1 and does not check its certificate,
+# which is the router's own.
+#
+# Secret, created by hand after the apply and never committed. Without it the page shows "Can't read the router".
+#   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
+#   kubectl -n netmon rollout restart deploy/deploy
+#
+# Page: https://netmon.frostbit.in, behind the Cloudflare Access sign-in. It lists every device on the network,
+# so it must stay behind it. The tests are in netmon/.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: netmon
+  labels: {app: netmon}
+  annotations:
+    catalog.frostbit.in/purpose: "netmon: who uses the internet connection, per device and kind of traffic, from the router"
+---
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels: {app: netmon}
+  name: cloudflare-api-token-secret
+  namespace: netmon
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: code, namespace: netmon, labels: {app: netmon}}
+data:
+  netmon.py: |
+    """A page that shows who uses the internet connection, read from the router.
+
+    Every minute it logs in to the router's web service (rpcd) as a read-only user, runs nlbwmon's and vnstat's
+    read-only JSON commands, and keeps the answer in memory. The page is drawn from that copy, so many visitors
+    cost the router nothing. The router decides what this user may run (/usr/share/rpcd/acl.d/netmon.json there):
+    only `nlbw -c json ...`, `vnstat --json ...` and reading /tmp/dhcp.leases.
+
+    If the router can't be reached, the last good copy stays on the page and says how old it is.
+    """
+    import html
+    import json
+    import os
+    import ssl
+    import threading
+    import time
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    ROUTER = os.environ.get("ROUTER_URL", "https://10.10.101.1")
+    USER = os.environ.get("ROUTER_USER", "netmon")
+    PASSWORD = os.environ.get("ROUTER_PASSWORD", "")
+    EVERY = int(os.environ.get("EVERY", "60"))
+    PORT = int(os.environ.get("PORT", "8080"))
+    WAN = os.environ.get("WAN_IF", "eth1")  # what the provider sees
+    LAN = os.environ.get("LAN_IF", "br-lan")  # the home side of the router
+    NO_SESSION = "0" * 32
+
+    # The router's certificate is its own, and the address is on the home network.
+    CONTEXT = ssl.create_default_context()
+    CONTEXT.check_hostname = False
+    CONTEXT.verify_mode = ssl.CERT_NONE
+
+
+    # ---------- talking to the router ----------
+    def rpc(session, obj, method, args):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "call", "params": [session, obj, method, args]}).encode()
+        request = urllib.request.Request(ROUTER + "/ubus", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=20, context=CONTEXT) as response:
+            reply = json.load(response)
+        result = reply.get("result")
+        if not result or result[0] != 0:
+            raise RuntimeError(f"router refused {obj}.{method} (code {result[0] if result else '?'})")
+        return result[1] if len(result) > 1 else {}
+
+
+    def login():
+        return rpc(NO_SESSION, "session", "login", {"username": USER, "password": PASSWORD})["ubus_rpc_session"]
+
+
+    def run(session, command, *params):
+        out = rpc(session, "file", "exec", {"command": command, "params": list(params)})
+        if out.get("code") != 0:
+            raise RuntimeError(f"{command} exited with {out.get('code')}")
+        return out.get("stdout", "")
+
+
+    def fetch():
+        """Everything the page needs, straight from the router."""
+        session = login()
+        nlbw = json.loads(run(session, "/usr/sbin/nlbw", "-c", "json", "-g", "ip,layer7"))
+        days = {}
+        for name in (WAN, LAN):
+            try:
+                days[name] = json.loads(run(session, "/usr/bin/vnstat", "--json", "d", "31", "-i", name))
+            except Exception:
+                days[name] = None  # an interface vnstat hasn't seen yet
+        try:
+            leases = rpc(session, "file", "read", {"path": "/tmp/dhcp.leases"}).get("data", "")
+        except Exception:
+            leases = ""
+        return {"nlbw": nlbw, "vnstat": days, "leases": leases}
+
+
+    # ---------- turning the answers into rows ----------
+    def table(reply):
+        columns = reply.get("columns", [])
+        return [dict(zip(columns, row)) for row in reply.get("data", [])]
+
+
+    def names(leases):
+        """{ip: host name} from dnsmasq's lease file. A '*' means the device gave no name."""
+        found = {}
+        for line in leases.splitlines():
+            part = line.split()
+            if len(part) >= 4 and part[3] != "*":
+                found[part[2]] = part[3]
+        return found
+
+
+    def summarize(nlbw, hosts):
+        """Devices, kinds of traffic, and each device's biggest kinds, all for the month so far.
+        Down is what the device received, up is what it sent."""
+        rows = table(nlbw)
+        devices, kinds, pairs = {}, {}, []
+        for r in rows:
+            kind = r.get("layer7") or f'{r.get("proto", "?")} {r.get("port", "")}'.strip()
+            for bucket, key in ((devices, r["ip"]), (kinds, kind)):
+                b = bucket.setdefault(key, {"conns": 0, "down": 0, "up": 0})
+                b["conns"] += r["conns"]
+                b["down"] += r["rx_bytes"]
+                b["up"] += r["tx_bytes"]
+            pairs.append({"ip": r["ip"], "kind": kind, "conns": r["conns"], "down": r["rx_bytes"], "up": r["tx_bytes"]})
+
+        def listed(bucket, label):
+            out = [{label: k, **v} for k, v in bucket.items()]
+            return sorted(out, key=lambda x: -(x["down"] + x["up"]))
+
+        device_rows = listed(devices, "ip")
+        for d in device_rows:
+            d["name"] = hosts.get(d["ip"], "")
+        pairs.sort(key=lambda x: -(x["down"] + x["up"]))
+        return {"devices": device_rows, "kinds": listed(kinds, "kind"), "pairs": pairs[:25]}
+
+
+    def daily(report, internet_side):
+        """[{date, down, up}] newest first. vnstat counts from the router's side: on the WAN port received
+        bytes are downloads, on the LAN bridge they are what the home devices sent."""
+        try:
+            interface = report["interfaces"][0]["traffic"]["day"]
+        except (TypeError, KeyError, IndexError):
+            return []
+        out = []
+        for d in interface:
+            date = d["date"]
+            down, up = (d["rx"], d["tx"]) if internet_side else (d["tx"], d["rx"])
+            out.append({"date": f'{date["year"]}-{date["month"]:02d}-{date["day"]:02d}', "down": down, "up": up})
+        return out[::-1]
+
+
+    def build(raw):
+        hosts = names(raw["leases"])
+        return {
+            **summarize(raw["nlbw"], hosts),
+            "wan": daily(raw["vnstat"].get(WAN), True),
+            "lan": daily(raw["vnstat"].get(LAN), False),
+        }
+
+
+    # ---------- the page ----------
+    def size(n):
+        n = float(n)
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if n < 1000 or unit == "TB":
+                return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            n /= 1000
+
+
+    def age(seconds):
+        if seconds < 120:
+            return f"{int(seconds)} seconds ago"
+        if seconds < 7200:
+            return f"{int(seconds // 60)} minutes ago"
+        return f"{seconds / 3600:.1f} hours ago"
+
+
+    def esc(value):
+        return html.escape(str(value))
+
+
+    def rows_html(rows, columns):
+        biggest = max([r["down"] + r["up"] for r in rows] or [1]) or 1
+        out = []
+        for r in rows:
+            cells = "".join(f"<td>{c(r)}</td>" for c in columns)
+            width = 100 * (r["down"] + r["up"]) / biggest
+            out.append(f'<tr style="--w:{width:.0f}%">{cells}</tr>')
+        return "".join(out)
+
+
+    def section(title, note, head, body):
+        heads = "".join(f"<th>{h}</th>" for h in head)
+        return f"<section><h2>{title}</h2><p class=note>{note}</p><table><tr>{heads}</tr>{body}</table></section>"
+
+
+    def render(state, now=None):
+        now = now or time.time()
+        data, at, error = state.get("data"), state.get("at"), state.get("error")
+        banner = ""
+        if error:
+            since = f" The numbers below are from {age(now - at)}." if at else ""
+            banner += f"<p class=bad>Can't read the router: {esc(error)}.{since}</p>"
+        if not data:
+            body = "<p>Nothing yet.</p>"
+            stamp = "No answer from the router yet"
+        else:
+            stamp = f"Updated {age(now - at)}"
+            if not data["devices"]:
+                banner += ("<p class=bad>nlbwmon on the router has no traffic this month. Either the month just began, or it "
+                           "stopped counting: run <code>/etc/init.d/nlbwmon restart</code> on the router.</p>")
+            total_down = sum(d["down"] for d in data["devices"])
+            total_up = sum(d["up"] for d in data["devices"])
+            who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
+            down, up = (lambda r: size(r["down"])), (lambda r: size(r["up"]))
+            body = section("Devices this month", f"Traffic with the internet. {size(total_down)} down, {size(total_up)} up in all.",
+                           ["Device", "Connections", "Down", "Up"],
+                           rows_html(data["devices"], [who, lambda r: r["conns"], down, up]))
+            body += section("Kinds of traffic this month", "What the router recognised the traffic as.",
+                            ["Kind", "Connections", "Down", "Up"],
+                            rows_html(data["kinds"], [lambda r: esc(r["kind"]), lambda r: r["conns"], down, up]))
+            host = {d["ip"]: d["name"] for d in data["devices"]}
+            body += section("Biggest device and traffic pairs", "Top 25 this month.", ["Device", "Kind", "Down", "Up"],
+                            rows_html(data["pairs"], [lambda r: esc(host.get(r["ip"]) or r["ip"]), lambda r: esc(r["kind"]), down, up]))
+            for key, title, note in (("wan", "Internet connection by day", "What crosses the WAN port (what the provider sees)."),
+                                     ("lan", "Home network by day", "Everything the router passes on the home side, so it also counts traffic between home networks.")):
+                if data[key]:
+                    days = [{**d, "conns": ""} for d in data[key][:14]]
+                    body += section(title, note, ["Day", "Down", "Up"],
+                                    rows_html(days, [lambda r: esc(r["date"]), down, up]))
+                else:
+                    body += f"<section><h2>{title}</h2><p class=note>No data yet.</p></section>"
+        return f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+    <meta http-equiv=refresh content=60><title>Internet traffic</title>
+    <style>
+    :root{{color-scheme:light dark;font:15px/1.4 system-ui,sans-serif}}
+    body{{max-width:900px;margin:1.5rem auto;padding:0 1rem}}
+    h1{{margin:0}} h2{{margin:2rem 0 .1rem;font-size:1.1rem}} .note,small,.stamp{{opacity:.65}} .note{{margin:.1rem 0 .5rem}}
+    table{{width:100%;border-collapse:collapse}} th,td{{text-align:left;padding:.25rem .5rem}} th:not(:first-child),td:not(:first-child){{text-align:right}}
+    tr:not(:first-child){{background:linear-gradient(90deg,#4a90d933 var(--w),transparent var(--w))}}
+    .bad{{background:#c0392b33;border-left:4px solid #c0392b;padding:.5rem .75rem}}
+    </style></head><body><h1>Internet traffic</h1><div class=stamp>{stamp}. Numbers come from the router's nlbwmon and vnstat.</div>
+    {banner}{body}</body></html>"""
+
+
+    # ---------- serving ----------
+    STATE = {}
+    LOCK = threading.Lock()
+
+
+    def poll():
+        try:
+            data = build(fetch())
+            with LOCK:
+                STATE.update(data=data, at=time.time(), error=None)
+        except Exception as error:  # keep the last good copy, show why it is old
+            with LOCK:
+                STATE["error"] = str(error)[:200]
+            print("router unreachable:", error, flush=True)
+
+
+    def loop():
+        while True:
+            poll()
+            time.sleep(EVERY)
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            with LOCK:
+                state = dict(STATE)
+            path = self.path.split("?")[0]
+            if path == "/health":
+                kind, body = "text/plain", b"ok"
+            elif path == "/api":
+                kind, body = "application/json", json.dumps(state).encode()
+            elif path == "/":
+                kind, body = "text/html; charset=utf-8", render(state).encode()
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+
+    if __name__ == "__main__":
+        threading.Thread(target=loop, daemon=True).start()
+        ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service
+  namespace: netmon
+  labels: {app: netmon, service-type: internal}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  selector: {app: netmon}
+  ports:
+  - {name: netmon, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy
+  namespace: netmon
+  labels: {app: netmon}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: netmon}
+  template:
+    metadata:
+      labels: {app: netmon}
+    spec:
+      automountServiceAccountToken: false  # nothing here talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: netmon
+        image: docker.io/library/python:3.13.18-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+        command: [python, -u, /code/netmon.py]
+        env:
+        - {name: ROUTER_URL, value: "https://10.10.101.1"}
+        - name: ROUTER_PASSWORD
+          valueFrom: {secretKeyRef: {name: router, key: password, optional: true}}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: {path: /health, port: 8080}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+        resources:
+          requests: {cpu: 5m, memory: 32Mi}
+          limits: {memory: 96Mi}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+      volumes:
+      - {name: code, configMap: {name: code}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels: {app: netmon}
+  name: gateway
+  namespace: netmon
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: netmon.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: netmon.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-netmon
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels: {app: netmon}
+  name: route
+  namespace: netmon
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: netmon
+  rules:
+  - backendRefs:
+    - name: service
+      port: 8080
+    matches: null
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels: {app: netmon}
+  name: tunnel
+  namespace: netmon
+subjects:
+- name: gateway
+  spec:
+    fqdn: netmon.frostbit.in
+    target: http://cilium-gateway-gateway.netmon.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
