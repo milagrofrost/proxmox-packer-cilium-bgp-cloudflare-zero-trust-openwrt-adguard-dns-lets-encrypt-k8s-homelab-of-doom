@@ -173,5 +173,61 @@ class Live(unittest.TestCase):
         self.assertEqual(n.rate(1000, 10), "1 kbit/s")
 
 
+class Ranges(unittest.TestCase):
+    def ranges(self, text=None):
+        path = None
+        if text is not None:
+            path = pathlib.Path(tempfile.mkdtemp()) / "ranges.json"
+            path.write_text(text, encoding="utf-8")
+        return n.load_ranges(str(path or pathlib.Path(tempfile.mkdtemp()) / "missing.json"))
+
+    def test_common_ranges_name_well_known_addresses(self):
+        r, bad = self.ranges()
+        self.assertEqual(bad, [])
+        self.assertEqual(n.label_for("17.253.119.202", r), "Apple")
+        self.assertEqual(n.label_for("142.251.153.119", r), "Google")
+        self.assertEqual(n.label_for("1.1.1.1", r), "Cloudflare DNS")
+        self.assertIsNone(n.label_for("93.184.216.34", r))
+        self.assertIsNone(n.label_for("not an address", r))
+
+    def test_your_own_range_names_an_address(self):
+        r, bad = self.ranges('{"My bank": ["93.184.216.0/24"]}')
+        self.assertEqual(n.label_for("93.184.216.34", r), "My bank")
+
+    def test_most_specific_wins_and_yours_beat_common_on_a_tie(self):
+        r, _ = self.ranges('{"My Apple box": ["17.5.0.0/16"], "Mine": ["17.0.0.0/8"]}')
+        self.assertEqual(n.label_for("17.5.1.1", r), "My Apple box")  # more specific than the /8
+        self.assertEqual(n.label_for("17.9.1.1", r), "Mine")  # same size as Apple's /8, yours first
+
+    def test_a_typo_skips_that_line_only_and_is_reported(self):
+        r, bad = self.ranges('{"Good": ["93.184.216.0/24"], "Bad": ["93.184.216.0/99", "nonsense"]}')
+        self.assertEqual(len(bad), 2)
+        self.assertEqual(n.label_for("93.184.216.1", r), "Good")
+
+    def test_a_broken_file_still_gives_the_common_ranges(self):
+        r, bad = self.ranges("{not json")
+        self.assertTrue(bad)
+        self.assertEqual(n.label_for("17.1.1.1", r), "Apple")
+
+    def test_named_ranges_collapse_into_one_row(self):
+        live = {}
+        apple = lambda ip, port, up, down: (
+            f"ipv4     2 tcp      6 300 ESTABLISHED src=10.10.101.66 dst={ip} sport={port} dport=443 packets=5 bytes={up} "
+            f"src={ip} dst=74.1.2.3 sport=443 dport={port} packets=5 bytes={down} [ASSURED] mark=0 zone=0 use=2")
+        def table(k):
+            return "\n".join([apple("17.253.119.202", 5000, 100 * k, 1000 * k), apple("17.57.144.13", 5001, 10 * k, 100 * k),
+                              TCP.format(up=50 * k, down=500 * k)])
+        n.step_live(live, n.parse_conntrack(table(1)), 1000)
+        n.step_live(live, n.parse_conntrack(table(2)), 1020)
+        r, _ = self.ranges()
+        places = n.live_summary(live, {}, 1020, r)["places"]
+        apple_row = next(p for p in places if p["remote"] == "Apple")
+        self.assertTrue(apple_row["named"])
+        self.assertEqual((apple_row["down"], apple_row["up"]), (1100, 110))
+        other = next(p for p in places if p["remote"] == "93.184.216.34")
+        self.assertFalse(other["named"])
+        self.assertEqual(other["ports"], "TCP 443")
+
+
 if __name__ == "__main__":
     unittest.main()
