@@ -97,7 +97,7 @@ spec:
         app: open-webui
     spec:
       containers:
-      - image: ghcr.io/open-webui/open-webui:v0.3.32@sha256:ff2413bfd918b5cd198c4a7ea3a8eed9e215430298ee6076ed4c3d57c96a435d
+      - image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
         name: container
         ports:
         - containerPort: 8080
