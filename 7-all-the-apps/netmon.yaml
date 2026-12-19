@@ -58,6 +58,7 @@ data:
     import json
     import os
     import ssl
+    import sys
     import threading
     import time
     import urllib.request
@@ -529,7 +530,17 @@ data:
             pass
 
 
+    def reload_on_change():
+        """Start again when a merged change updates this file. A changed ConfigMap alone does not restart a pod."""
+        started = os.stat(__file__).st_mtime
+        while True:
+            time.sleep(30)
+            if os.stat(__file__).st_mtime != started:
+                os.execv(sys.executable, [sys.executable, __file__])
+
+
     if __name__ == "__main__":
+        threading.Thread(target=reload_on_change, daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
         threading.Thread(target=live_loop, daemon=True).start()
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
