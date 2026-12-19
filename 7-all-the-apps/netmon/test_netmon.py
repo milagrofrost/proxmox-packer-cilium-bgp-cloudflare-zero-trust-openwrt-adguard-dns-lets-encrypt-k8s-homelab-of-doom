@@ -108,5 +108,70 @@ class Page(unittest.TestCase):
         self.assertIn("Nothing yet", page)
 
 
+TCP = ("ipv4     2 tcp      6 300 ESTABLISHED src=10.10.101.66 dst=93.184.216.34 sport=5000 dport=443 packets=5 bytes={up} "
+       "src=93.184.216.34 dst=74.1.2.3 sport=443 dport=5000 packets=5 bytes={down} [ASSURED] mark=0 zone=0 use=2")
+UDP = ("ipv4     2 udp      17 30 src=10.10.101.120 dst=8.8.8.8 sport=4000 dport=53 packets=1 bytes=70 "
+       "src=8.8.8.8 dst=74.1.2.3 sport=53 dport=4000 packets=1 bytes=120 mark=0 zone=0 use=2")
+LOCAL = ("ipv4     2 tcp      6 300 ESTABLISHED src=10.10.101.66 dst=10.10.101.210 sport=1 dport=2049 packets=1 bytes=9 "
+         "src=10.10.101.210 dst=10.10.101.66 sport=2049 dport=1 packets=1 bytes=9 [ASSURED] mark=0 zone=0 use=2")
+INBOUND = ("ipv4     2 tcp      6 300 ESTABLISHED src=45.33.32.156 dst=74.1.2.3 sport=1 dport=22 packets=1 bytes=9 "
+           "src=74.1.2.3 dst=45.33.32.156 sport=22 dport=1 packets=1 bytes=9 [ASSURED] mark=0 zone=0 use=2")
+
+
+class Live(unittest.TestCase):
+    def table(self, up, down):
+        return "\n".join([TCP.format(up=up, down=down), UDP, LOCAL, INBOUND, "garbage", ""])
+
+    def test_only_home_to_internet_connections_count(self):
+        flows = n.parse_conntrack(self.table(100, 900))
+        self.assertEqual([(f["client"], f["remote"], f["proto"], f["port"]) for f in flows],
+                         [("10.10.101.66", "93.184.216.34", "TCP", "443"), ("10.10.101.120", "8.8.8.8", "UDP", "53")])
+        self.assertEqual((flows[0]["up"], flows[0]["down"]), (100, 900))
+
+    def test_first_reading_is_only_a_starting_point(self):
+        live = {}
+        n.step_live(live, n.parse_conntrack(self.table(100, 900)), 1000)
+        view = n.live_summary(live, {}, 1000)
+        self.assertEqual(view["devices"], [])
+
+    def test_growth_between_readings_is_what_moved(self):
+        live = {}
+        n.step_live(live, n.parse_conntrack(self.table(100, 900)), 1000)
+        n.step_live(live, n.parse_conntrack(self.table(150, 1900)), 1020)
+        view = n.live_summary(live, {"10.10.101.66": "desktop"}, 1020)
+        d = view["devices"][0]
+        self.assertEqual((d["name"], d["down"], d["up"], d["conns"]), ("desktop", 1000, 50, 1))
+        self.assertEqual(view["places"][0]["remote"], "93.184.216.34")
+        self.assertEqual(view["places"][0]["who"], "desktop")
+
+    def test_a_reused_slot_does_not_go_negative(self):
+        live = {}
+        n.step_live(live, n.parse_conntrack(self.table(5000, 9000)), 1000)
+        n.step_live(live, n.parse_conntrack(self.table(10, 20)), 1020)
+        d = n.live_summary(live, {}, 1020)["devices"][0]
+        self.assertEqual((d["down"], d["up"]), (20, 10))
+
+    def test_old_readings_drop_out_of_the_window(self):
+        live = {}
+        n.step_live(live, n.parse_conntrack(self.table(0, 0)), 1000)
+        n.step_live(live, n.parse_conntrack(self.table(10, 1000)), 1020)
+        n.step_live(live, n.parse_conntrack(self.table(10, 1000)), 1020 + n.WINDOW + 40)
+        self.assertEqual(n.live_summary(live, {}, 1400)["devices"], [])
+
+    def test_page_shows_live_and_waiting_states(self):
+        live = {}
+        waiting = n.render({"error": None}, now=1, live=n.live_summary(live, {}, 1))
+        self.assertIn("first reading", waiting)
+        n.step_live(live, n.parse_conntrack(self.table(100, 900)), 1000)
+        n.step_live(live, n.parse_conntrack(self.table(150, 1900)), 1020)
+        page = n.render(Page().state(), now=1030, live=n.live_summary(live, {"10.10.101.66": "desktop"}, 1030))
+        self.assertIn("Right now: devices", page)
+        self.assertIn("93.184.216.34", page)
+
+    def test_rate(self):
+        self.assertEqual(n.rate(1_250_000, 10), "1.0 Mbit/s")
+        self.assertEqual(n.rate(1000, 10), "1 kbit/s")
+
+
 if __name__ == "__main__":
     unittest.main()

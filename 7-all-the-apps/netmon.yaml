@@ -1,12 +1,13 @@
 # netmon: a page showing who uses the internet connection, read from the router (nlbwmon and vnstat).
 #
 # Every minute a small pod logs in to the router as a read-only user, asks nlbwmon and vnstat for their numbers
-# and draws a page: devices, kinds of traffic and totals by day, for the internet side (the WAN port) and the home
+# and draws a page: what is happening right now (from the router's open connections, every 20 seconds, over the
+# last five minutes), then devices, kinds of traffic and totals by day, for the internet side (the WAN port) and the home
 # side. It keeps nothing on disk. If the router can't be reached the page keeps the last numbers and says how old
 # they are; if nlbwmon has stopped counting (it once did, for months) the page says so.
 #
 # What the router allows: the `netmon` login in /etc/config/rpcd with /usr/share/rpcd/acl.d/netmon.json may only run
-# `nlbw -c json ...`, `vnstat --json ...` and read /tmp/dhcp.leases. Both files live on the router and are set up by
+# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack` and read /tmp/dhcp.leases. Both files live on the router and are set up by
 # hand; see 0-dependencies/openwrt.md. The pod talks to https://10.10.101.1 and does not check its certificate,
 # which is the router's own.
 #
@@ -45,23 +46,27 @@ data:
     Every minute it logs in to the router's web service (rpcd) as a read-only user, runs nlbwmon's and vnstat's
     read-only JSON commands, and keeps the answer in memory. The page is drawn from that copy, so many visitors
     cost the router nothing. The router decides what this user may run (/usr/share/rpcd/acl.d/netmon.json there):
-    only `nlbw -c json ...`, `vnstat --json ...` and reading /tmp/dhcp.leases.
+    only `nlbw -c json ...`, `vnstat --json ...`, reading /tmp/dhcp.leases and `cat /proc/net/nf_conntrack`.
 
     If the router can't be reached, the last good copy stays on the page and says how old it is.
     """
     import html
+    import ipaddress
     import json
     import os
     import ssl
     import threading
     import time
     import urllib.request
+    from collections import deque
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     ROUTER = os.environ.get("ROUTER_URL", "https://10.10.101.1")
     USER = os.environ.get("ROUTER_USER", "netmon")
     PASSWORD = os.environ.get("ROUTER_PASSWORD", "")
     EVERY = int(os.environ.get("EVERY", "60"))
+    LIVE_EVERY = int(os.environ.get("LIVE_EVERY", "20"))  # how often the router's open connections are read
+    WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the "right now" section covers
     PORT = int(os.environ.get("PORT", "8080"))
     WAN = os.environ.get("WAN_IF", "eth1")  # what the provider sees
     LAN = os.environ.get("LAN_IF", "br-lan")  # the home side of the router
@@ -169,9 +174,102 @@ data:
         return out[::-1]
 
 
+    def parse_conntrack(text):
+        """Internet connections from the router's connection table, as a list of
+        {key, client, remote, proto, port, down, up}. Only a home address talking to a public one counts. `up` is
+        what the home device sent so far and `down` what came back, both since the connection began."""
+        flows = []
+        for line in text.splitlines():
+            proto = line.split()[2] if len(line.split()) > 2 else ""
+            sides = []
+            for token in line.split():
+                if "=" not in token:
+                    continue
+                name, value = token.split("=", 1)
+                if name == "src":
+                    sides.append({})
+                if sides:
+                    sides[-1].setdefault(name, value)
+            if len(sides) < 2:
+                continue
+            out, back = sides[0], sides[1]
+            try:
+                client, remote = out["src"], out["dst"]
+                if ipaddress.ip_address(client).is_global or not ipaddress.ip_address(remote).is_global:
+                    continue
+                up, down = int(out.get("bytes", 0)), int(back.get("bytes", 0))
+            except (KeyError, ValueError):
+                continue
+            port = out.get("dport", "")
+            flows.append({"key": (proto, client, out.get("sport", ""), remote, port), "client": client, "remote": remote,
+                          "proto": proto.upper(), "port": port, "down": down, "up": up})
+        return flows
+
+
+    def step_live(live, flows, now):
+        """Add one reading of the connection table. Byte counts only ever grow for one connection, so the change
+        since the last reading is what moved in between. The first reading only sets the starting point,
+        otherwise every long-lived connection would count all its past traffic as new."""
+        previous = live.get("seen", {})
+        first = not live.get("ready")
+        current, by_ip, by_dest, conns = {}, {}, {}, {}
+        for f in flows:
+            current[f["key"]] = (f["down"], f["up"])
+            conns[f["client"]] = conns.get(f["client"], 0) + 1
+            if first:
+                continue
+            before = previous.get(f["key"], (0, 0))
+            down, up = f["down"] - before[0], f["up"] - before[1]
+            if down < 0 or up < 0:  # the table reused the slot for a new connection
+                down, up = f["down"], f["up"]
+            if not (down or up):
+                continue
+            ip = by_ip.setdefault(f["client"], {"down": 0, "up": 0})
+            ip["down"] += down
+            ip["up"] += up
+            dest = by_dest.setdefault(f'{f["remote"]}|{f["port"]}|{f["proto"]}', {"down": 0, "up": 0, "who": {}})
+            dest["down"] += down
+            dest["up"] += up
+            dest["who"][f["client"]] = 1
+        if first:
+            live["since"] = now
+        live.setdefault("samples", deque()).append({"t": now, "ip": by_ip, "dest": by_dest})
+        while live["samples"] and now - live["samples"][0]["t"] > WINDOW:
+            live["samples"].popleft()
+        live.update(seen=current, conns=conns, ready=True, at=now)
+
+
+    def live_summary(live, hosts, now):
+        """The last WINDOW seconds, added up per device and per place the traffic went."""
+        if not live.get("ready"):
+            return {"ready": False, "error": live.get("error")}
+        devices, dests = {}, {}
+        for sample in live["samples"]:
+            for ip, v in sample["ip"].items():
+                d = devices.setdefault(ip, {"down": 0, "up": 0})
+                d["down"] += v["down"]
+                d["up"] += v["up"]
+            for key, v in sample["dest"].items():
+                d = dests.setdefault(key, {"down": 0, "up": 0, "who": {}})
+                d["down"] += v["down"]
+                d["up"] += v["up"]
+                d["who"].update(v["who"])
+        rows = [{"ip": ip, "name": hosts.get(ip, ""), "conns": live["conns"].get(ip, 0), **v} for ip, v in devices.items()]
+        places = []
+        for key, v in dests.items():
+            remote, port, proto = key.split("|")
+            who = sorted(hosts.get(ip) or ip for ip in v["who"])
+            places.append({"remote": remote, "port": port, "proto": proto, "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""),
+                           "down": v["down"], "up": v["up"]})
+        by_size = lambda x: -(x["down"] + x["up"])
+        return {"ready": True, "error": live.get("error"), "span": max(1, min(WINDOW, now - live["since"])),
+                "devices": sorted(rows, key=by_size)[:15], "places": sorted(places, key=by_size)[:15]}
+
+
     def build(raw):
         hosts = names(raw["leases"])
         return {
+            "hosts": hosts,
             **summarize(raw["nlbw"], hosts),
             "wan": daily(raw["vnstat"].get(WAN), True),
             "lan": daily(raw["vnstat"].get(LAN), False),
@@ -185,6 +283,11 @@ data:
             if n < 1000 or unit == "TB":
                 return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
             n /= 1000
+
+
+    def rate(nbytes, seconds):
+        bits = nbytes * 8 / max(seconds, 1)
+        return f"{bits / 1e6:.1f} Mbit/s" if bits >= 1e5 else f"{bits / 1e3:.0f} kbit/s"
 
 
     def age(seconds):
@@ -214,15 +317,36 @@ data:
         return f"<section><h2>{title}</h2><p class=note>{note}</p><table><tr>{heads}</tr>{body}</table></section>"
 
 
-    def render(state, now=None):
+    def live_html(live):
+        if not live:
+            return ""
+        error = f"<p class=bad>Can't read the connection table: {esc(live['error'])}</p>" if live.get("error") else ""
+        if not live["ready"]:
+            return error + "<section><h2>Right now</h2><p class=note>Taking the first reading. Numbers appear after the next one.</p></section>"
+        span = live["span"]
+        minutes = f"{span / 60:.0f} minutes" if span >= 90 else f"{span:.0f} seconds"
+        if not live["devices"]:
+            return error + f"<section><h2>Right now</h2><p class=note>Nothing moved in the last {minutes}.</p></section>"
+        down, up = (lambda r: f'{size(r["down"])} <small>{rate(r["down"], span)}</small>'), (lambda r: f'{size(r["up"])} <small>{rate(r["up"], span)}</small>')
+        who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
+        out = error + section("Right now: devices", f"Internet traffic in the last {minutes}, from the router's open connections. Only connections open at a reading are seen, so very short ones can be missed.",
+                              ["Device", "Open", "Down", "Up"], rows_html(live["devices"], [who, lambda r: r["conns"], down, up]))
+        out += section("Right now: where it went", f"The same {minutes}, by the address at the other end. Port 443 is HTTPS.",
+                       ["Address", "Port", "From", "Down", "Up"],
+                       rows_html(live["places"], [lambda r: esc(r["remote"]), lambda r: esc(f'{r["proto"]} {r["port"]}'), lambda r: esc(r["who"]), down, up]))
+        return out
+
+
+    def render(state, now=None, live=None):
         now = now or time.time()
         data, at, error = state.get("data"), state.get("at"), state.get("error")
         banner = ""
         if error:
             since = f" The numbers below are from {age(now - at)}." if at else ""
             banner += f"<p class=bad>Can't read the router: {esc(error)}.{since}</p>"
+        body = live_html(live)
         if not data:
-            body = "<p>Nothing yet.</p>"
+            body += "<p>Nothing yet.</p>"
             stamp = "No answer from the router yet"
         else:
             stamp = f"Updated {age(now - at)}"
@@ -233,7 +357,7 @@ data:
             total_up = sum(d["up"] for d in data["devices"])
             who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
             down, up = (lambda r: size(r["down"])), (lambda r: size(r["up"]))
-            body = section("Devices this month", f"Traffic with the internet. {size(total_down)} down, {size(total_up)} up in all.",
+            body += section("Devices this month", f"Traffic with the internet. {size(total_down)} down, {size(total_up)} up in all.",
                            ["Device", "Connections", "Down", "Up"],
                            rows_html(data["devices"], [who, lambda r: r["conns"], down, up]))
             body += section("Kinds of traffic this month", "What the router recognised the traffic as.",
@@ -265,6 +389,7 @@ data:
 
     # ---------- serving ----------
     STATE = {}
+    LIVE = {}
     LOCK = threading.Lock()
 
 
@@ -279,23 +404,44 @@ data:
             print("router unreachable:", error, flush=True)
 
 
+    def poll_live():
+        try:
+            text = run(login(), "/bin/cat", "/proc/net/nf_conntrack")
+            flows = parse_conntrack(text)
+            with LOCK:
+                step_live(LIVE, flows, time.time())
+                LIVE["error"] = None
+        except Exception as error:
+            with LOCK:
+                LIVE["error"] = str(error)[:200]
+            print("connection table unreadable:", error, flush=True)
+
+
     def loop():
         while True:
             poll()
             time.sleep(EVERY)
 
 
+    def live_loop():
+        while True:
+            poll_live()
+            time.sleep(LIVE_EVERY)
+
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             with LOCK:
                 state = dict(STATE)
+                now = time.time()
+                live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now)
             path = self.path.split("?")[0]
             if path == "/health":
                 kind, body = "text/plain", b"ok"
             elif path == "/api":
-                kind, body = "application/json", json.dumps(state).encode()
+                kind, body = "application/json", json.dumps({**state, "live": live}).encode()
             elif path == "/":
-                kind, body = "text/html; charset=utf-8", render(state).encode()
+                kind, body = "text/html; charset=utf-8", render(state, live=live).encode()
             else:
                 self.send_error(404)
                 return
@@ -311,6 +457,7 @@ data:
 
     if __name__ == "__main__":
         threading.Thread(target=loop, daemon=True).start()
+        threading.Thread(target=live_loop, daemon=True).start()
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
 ---
 apiVersion: v1

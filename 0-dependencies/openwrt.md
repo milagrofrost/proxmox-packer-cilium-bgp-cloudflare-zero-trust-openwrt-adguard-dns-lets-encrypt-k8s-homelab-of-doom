@@ -111,5 +111,6 @@ restart it. The cause was not found.
 - `/etc/config/rpcd` has `config login 'netmon'` with a password hash (`uhttpd -m <password>`) and
   `list read 'netmon'`. The password goes only into the cluster's `router` Secret (`kubectl -n netmon create secret ...`).
 - `/usr/share/rpcd/acl.d/netmon.json` lets that login run only `/usr/sbin/nlbw -c json *` and
-  `/usr/bin/vnstat --json *`, and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
+  `/usr/bin/vnstat --json *`, `/bin/cat /proc/net/nf_conntrack` (the live connections; `file read` stops at 4 KB, so it is run
+  with `cat`), and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
 - Check: logging in with an empty password must fail, and `nlbw -c commit` or `ls` through it must be refused.
