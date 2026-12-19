@@ -130,10 +130,6 @@ data:
     done < "$list"
 
     rc=0
-    # --drive-skip-dangling-shortcuts: a Drive shortcut whose target is gone (or not shared
-    # with us) cannot be read, and without this flag it fails the whole run, three tries
-    # over, and stops rclone deleting anything in that folder. There is nothing to back up
-    # in such a shortcut. Shortcuts that still point at something are copied as before.
     # sync_one <key> <destination> <log> [rclone flags]
     sync_one() {
       key="$1"; dest="$2"; log="$3"; shift 3
@@ -142,7 +138,6 @@ data:
         --config "$WORK" \
         --backup-dir "$DATA/deleted/$stamp/$key" \
         --drive-export-formats docx,xlsx,pptx,svg \
-        --drive-skip-dangling-shortcuts \
         --bwlimit 10M --transfers 8 \
         --max-delete 500 -v \
         --use-json-log --stats 1m </dev/null 2>&1 | tee "$log" || one=$?
