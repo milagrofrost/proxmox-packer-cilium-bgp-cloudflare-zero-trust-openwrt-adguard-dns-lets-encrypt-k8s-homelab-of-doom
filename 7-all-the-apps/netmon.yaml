@@ -15,6 +15,9 @@
 #   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
 #   kubectl -n netmon rollout restart deploy/deploy
 #
+# Naming addresses: the "ranges" ConfigMap below holds your own named address ranges (see the example there). Common
+# ones (Apple, Google, Cloudflare, public DNS) are built in.
+#
 # Page: https://netmon.frostbit.in, behind the Cloudflare Access sign-in. It lists every device on the network,
 # so it must stay behind it. The tests are in netmon/.
 apiVersion: v1
@@ -66,6 +69,7 @@ data:
     PASSWORD = os.environ.get("ROUTER_PASSWORD", "")
     EVERY = int(os.environ.get("EVERY", "60"))
     LIVE_EVERY = int(os.environ.get("LIVE_EVERY", "20"))  # how often the router's open connections are read
+    RANGES_FILE = os.environ.get("RANGES_FILE", "/ranges/ranges.json")  # your own named address ranges
     WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the "right now" section covers
     PORT = int(os.environ.get("PORT", "8080"))
     WAN = os.environ.get("WAN_IF", "eth1")  # what the provider sees
@@ -239,7 +243,7 @@ data:
         live.update(seen=current, conns=conns, ready=True, at=now)
 
 
-    def live_summary(live, hosts, now):
+    def live_summary(live, hosts, now, ranges=()):
         """The last WINDOW seconds, added up per device and per place the traffic went."""
         if not live.get("ready"):
             return {"ready": False, "error": live.get("error")}
@@ -255,15 +259,75 @@ data:
                 d["up"] += v["up"]
                 d["who"].update(v["who"])
         rows = [{"ip": ip, "name": hosts.get(ip, ""), "conns": live["conns"].get(ip, 0), **v} for ip, v in devices.items()]
-        places = []
+        # An address in a named range joins that range's row, whatever its port; any other stays one row per address and port.
+        grouped = {}
         for key, v in dests.items():
             remote, port, proto = key.split("|")
-            who = sorted(hosts.get(ip) or ip for ip in v["who"])
-            places.append({"remote": remote, "port": port, "proto": proto, "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""),
-                           "down": v["down"], "up": v["up"]})
+            label = label_for(remote, ranges)
+            g = grouped.setdefault(label or key, {"remote": label or remote, "named": bool(label), "ports": {}, "who": {}, "down": 0, "up": 0})
+            g["ports"][f"{proto} {port}"] = 1
+            g["who"].update(v["who"])
+            g["down"] += v["down"]
+            g["up"] += v["up"]
+        places = []
+        for g in grouped.values():
+            who = sorted(hosts.get(ip) or ip for ip in g["who"])
+            ports = list(g["ports"])
+            places.append({"remote": g["remote"], "named": g["named"],
+                           "ports": ", ".join(ports[:3]) + (" and more" if len(ports) > 3 else ""),
+                           "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""), "down": g["down"], "up": g["up"]})
         by_size = lambda x: -(x["down"] + x["up"])
-        return {"ready": True, "error": live.get("error"), "span": max(1, min(WINDOW, now - live["since"])),
+        return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []), "span": max(1, min(WINDOW, now - live["since"])),
                 "devices": sorted(rows, key=by_size)[:15], "places": sorted(places, key=by_size)[:15]}
+
+
+    # Well-known owners of address ranges, so "where it went" can say Apple instead of 17.253.119.202. Not a complete
+    # list, and ranges move, so treat them as a guide. Your own ranges (the "ranges" ConfigMap) win over these.
+    COMMON = {
+        "Apple": ["17.0.0.0/8"],
+        "Google": ["8.8.8.0/24", "8.8.4.0/24", "64.233.160.0/19", "74.125.0.0/16", "142.250.0.0/15", "172.217.0.0/16",
+                   "172.253.0.0/16", "173.194.0.0/16", "209.85.128.0/17", "216.58.192.0/19", "216.239.32.0/19"],
+        "Cloudflare": ["103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "104.16.0.0/13", "104.24.0.0/14",
+                       "108.162.192.0/18", "131.0.72.0/22", "141.101.64.0/18", "162.158.0.0/15", "172.64.0.0/13",
+                       "173.245.48.0/20", "188.114.96.0/20", "190.93.240.0/20", "197.234.240.0/22", "198.41.128.0/17"],
+        "Cloudflare DNS": ["1.1.1.1/32", "1.0.0.1/32"],
+        "Quad9 DNS": ["9.9.9.9/32", "149.112.112.112/32"],
+    }
+
+
+    def load_ranges(path=None):
+        """[(network, label)], the most specific range first, and yours before the common ones when equally specific.
+        A bad line in your file is skipped and reported, so one typo can't hide the rest."""
+        mine, problems = [], []
+        try:
+            with open(path or RANGES_FILE) as f:
+                wanted = json.load(f)
+            if not isinstance(wanted, dict):
+                raise ValueError("it should be {\"Name\": [\"10.0.0.0/8\", ...]}")
+        except OSError:
+            wanted = {}
+        except ValueError as error:
+            wanted, problems = {}, [f"ranges file: {error}"]
+        for label, cidrs in wanted.items():
+            for cidr in cidrs if isinstance(cidrs, list) else [cidrs]:
+                try:
+                    mine.append((ipaddress.ip_network(str(cidr), strict=False), str(label)))
+                except ValueError:
+                    problems.append(f"{label}: '{cidr}' is not an address range")
+        common = [(ipaddress.ip_network(c), label) for label, cidrs in COMMON.items() for c in cidrs]
+        return sorted(mine + common, key=lambda r: -r[0].prefixlen), problems
+
+
+    def label_for(address, ranges):
+        """The name of the most specific range holding this address, or None."""
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return None
+        for network, label in ranges:
+            if ip.version == network.version and ip in network:
+                return label
+        return None
 
 
     def build(raw):
@@ -321,6 +385,7 @@ data:
         if not live:
             return ""
         error = f"<p class=bad>Can't read the connection table: {esc(live['error'])}</p>" if live.get("error") else ""
+        error += "".join(f"<p class=bad>Ignored in your ranges: {esc(p)}</p>" for p in live.get("problems", []))
         if not live["ready"]:
             return error + "<section><h2>Right now</h2><p class=note>Taking the first reading. Numbers appear after the next one.</p></section>"
         span = live["span"]
@@ -331,9 +396,10 @@ data:
         who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
         out = error + section("Right now: devices", f"Internet traffic in the last {minutes}, from the router's open connections. Only connections open at a reading are seen, so very short ones can be missed.",
                               ["Device", "Open", "Down", "Up"], rows_html(live["devices"], [who, lambda r: r["conns"], down, up]))
-        out += section("Right now: where it went", f"The same {minutes}, by the address at the other end. Port 443 is HTTPS.",
+        out += section("Right now: where it went", f"The same {minutes}, by the address at the other end. Addresses in a named range (bold) are added together.",
                        ["Address", "Port", "From", "Down", "Up"],
-                       rows_html(live["places"], [lambda r: esc(r["remote"]), lambda r: esc(f'{r["proto"]} {r["port"]}'), lambda r: esc(r["who"]), down, up]))
+                       rows_html(live["places"], [lambda r: f"<b>{esc(r['remote'])}</b>" if r["named"] else esc(r["remote"]),
+                                                  lambda r: esc(r["ports"]), lambda r: esc(r["who"]), down, up]))
         return out
 
 
@@ -404,8 +470,16 @@ data:
             print("router unreachable:", error, flush=True)
 
 
+    RANGES = []
+
+
     def poll_live():
+        global RANGES
         try:
+            RANGES, bad = load_ranges()
+            if bad != LIVE.get("range_problems"):
+                print("ranges:", bad or "all fine", flush=True)
+            LIVE["range_problems"] = bad
             text = run(login(), "/bin/cat", "/proc/net/nf_conntrack")
             flows = parse_conntrack(text)
             with LOCK:
@@ -434,7 +508,7 @@ data:
             with LOCK:
                 state = dict(STATE)
                 now = time.time()
-                live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now)
+                live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now, RANGES)
             path = self.path.split("?")[0]
             if path == "/health":
                 kind, body = "text/plain", b"ok"
@@ -459,6 +533,18 @@ data:
         threading.Thread(target=loop, daemon=True).start()
         threading.Thread(target=live_loop, daemon=True).start()
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+---
+# Names for address ranges, so "where it went" says what an address belongs to. One entry per name, each with
+# one or more ranges (CIDR). The most specific range wins, and these beat the common ones built into the code
+# (Apple, Google, Cloudflare, public DNS). Addresses in one named range are added into a single row.
+# A change here applies within a minute or two of the merge; a typo shows up on the page and is skipped.
+#   {"My bank": ["203.0.113.0/24"], "Work VPN": ["198.51.100.7/32", "198.51.100.64/26"]}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ranges, namespace: netmon, labels: {app: netmon}}
+data:
+  ranges.json: |
+    {}
 ---
 apiVersion: v1
 kind: Service
@@ -512,8 +598,10 @@ spec:
           limits: {memory: 96Mi}
         volumeMounts:
         - {name: code, mountPath: /code, readOnly: true}
+        - {name: ranges, mountPath: /ranges, readOnly: true}
       volumes:
       - {name: code, configMap: {name: code}}
+      - {name: ranges, configMap: {name: ranges}}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
