@@ -1,0 +1,4 @@
+# Weekly: remove container images no pod uses (Sundays, 04:30 New York time)
+CRON_TZ=America/New_York
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 4 * * 0 root /usr/local/sbin/image-prune.sh >> /var/log/image-prune.log 2>&1

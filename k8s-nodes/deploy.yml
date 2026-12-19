@@ -1,0 +1,40 @@
+# Deploys the weekly image clean-up to the Kubernetes nodes (k8s-m1, k8s-w1, k8s-w2).
+#
+# In Semaphore: Task Templates -> New -> Ansible Playbook, playbook k8s-nodes/deploy.yml, an inventory
+# holding the nodes, and an SSH key for the `packer` user (it has passwordless sudo). Run it with
+# "Dry run" ticked first: --check --diff shows what would change and changes nothing.
+#
+# To be told when a node drifts from the repo, schedule a dry run with
+#   --check --diff -e fail_on_drift=true
+#
+# The stray-file check (../ansible/unmanaged-files.yml) is not included yet: k8s-m1 has hand-made
+# scripts that have no playbook (see ../k8s-m1), so it would fail there. Add it once they do.
+- name: Deploy the image clean-up to the Kubernetes nodes
+  hosts: all
+  become: true
+  vars:
+    fail_on_drift: false
+  tasks:
+    - name: Install the image clean-up script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/image-prune.sh"
+        dest: /usr/local/sbin/image-prune.sh
+        owner: root
+        group: root
+        mode: "0755"
+      register: drift_script
+
+    # cron ignores file names with a dot, so the .cron file is installed without the extension.
+    - name: Install the cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/image-prune.cron"
+        dest: /etc/cron.d/image-prune
+        owner: root
+        group: root
+        mode: "0644"
+      register: drift_cron
+
+    - name: Fail if the node differs from the repo (drift check only)
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
+      vars:
+        drift_results: "{{ [drift_script, drift_cron] }}"
