@@ -1,27 +1,33 @@
-# netmon: a page showing who uses the internet connection, read from the router (nlbwmon and vnstat).
+# netmon: a page showing who uses the internet connection, read from the router (nlbwmon, vnstat and the open connections).
 #
-# Every minute a small pod logs in to the router as a read-only user, asks nlbwmon and vnstat for their numbers
-# and draws a page: what is happening right now (from the router's open connections, every 20 seconds, over the
-# last five minutes), then devices, kinds of traffic and totals by day, for the internet side (the WAN port) and the home
-# side. It keeps nothing on disk. If the router can't be reached the page keeps the last numbers and says how old
-# they are; if nlbwmon has stopped counting (it once did, for months) the page says so.
+# A small pod logs in to the router as a read-only user and keeps what it reads in memory:
+#   - every minute: nlbwmon's and vnstat's totals for the month and the days
+#   - every 20 seconds: the router's open connections, from which it works out what moved (a rate for every reading,
+#     kept for an hour, so a restart starts the history again)
+#   - every 30 seconds: the newest lines of AdGuard Home's DNS log, so addresses can be shown by name
+# The page (page.html below) draws it: a headline download rate, tiles, a throughput chart, devices and where
+# their traffic went, the month so far and totals by day. Pick a time range (5 minutes, 15 minutes, 1 hour) and a
+# device at the top and everything below follows. Every chart has a table view, and there is a light and a dark
+# theme. The page reads /api; /health is for the readiness probe.
+# If the router can't be reached the page keeps the last numbers and says why; if nlbwmon has stopped counting (it once
+# did, for months) it says so too.
 #
 # What the router allows: the `netmon` login in /etc/config/rpcd with /usr/share/rpcd/acl.d/netmon.json may only run
-# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack`, `tail -c 200000` of AdGuard Home's DNS log and read /tmp/dhcp.leases. Both files live on the router and are set up by
-# hand; see 0-dependencies/openwrt.md. The pod talks to https://10.10.101.1 and does not check its certificate,
-# which is the router's own.
+# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack`, `tail -c 200000` of AdGuard Home's DNS log
+# and read /tmp/dhcp.leases. Both files live on the router and are set up by hand; see 0-dependencies/openwrt.md.
+# The pod talks to https://10.10.101.1 and does not check its certificate, which is the router's own.
+#
+# Naming addresses in "where it went", best first: a range you named (the "ranges" ConfigMap below, see the example
+# there), then the name a device asked DNS for (so a name is known once a device has looked it up after this pod
+# started), then the common built-in ranges (Apple, Google, Cloudflare, public DNS), then the bare address.
 #
 # Secret, created by hand after the apply and never committed. Without it the page shows "Can't read the router".
 #   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
 #   kubectl -n netmon rollout restart deploy/deploy
 #
-# Naming addresses in "where it went", best first: a range you named (the "ranges" ConfigMap below, see the example
-# there), then the name a device asked DNS for (read from the tail of AdGuard Home's query log on the router, so a
-# name is known once a device has looked it up after this pod started), then the common built-in ranges (Apple,
-# Google, Cloudflare, public DNS), then the bare address.
-#
-# Page: https://netmon.frostbit.in, behind the Cloudflare Access sign-in. It lists every device on the network,
-# so it must stay behind it. The tests are in netmon/.
+# Page: https://netmon.frostbit.in, behind the Cloudflare Access sign-in. It lists every device on the network and the
+# sites they look up, so it must stay behind it. The tests are in netmon/. A change to netmon.py restarts the program
+# by itself; page.html is read on every request.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -56,7 +62,6 @@ data:
     If the router can't be reached, the last good copy stays on the page and says how old it is.
     """
     import base64
-    import html
     import ipaddress
     import json
     import os
@@ -65,6 +70,7 @@ data:
     import sys
     import threading
     import time
+    import urllib.parse
     import urllib.request
     from collections import deque
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,7 +83,11 @@ data:
     DNS_EVERY = int(os.environ.get("DNS_EVERY", "30"))  # how often AdGuard Home's DNS log is read
     DNS_KEEP = int(os.environ.get("DNS_KEEP", "50000"))  # how many address-to-name pairs to remember
     RANGES_FILE = os.environ.get("RANGES_FILE", "/ranges/ranges.json")  # your own named address ranges
-    WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the "right now" section covers
+    WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the page's "right now" covers until you pick another
+    WINDOWS = (300, 900, 3600)  # the time ranges the page offers
+    HISTORY = max(WINDOWS)  # seconds of readings kept in memory (a restart starts again)
+    DEST_KEEP = 60  # per reading, how many places are remembered; the rest still count in each device's total
+    PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page.html")
     PORT = int(os.environ.get("PORT", "8080"))
     WAN = os.environ.get("WAN_IF", "eth1")  # what the provider sees
     LAN = os.environ.get("LAN_IF", "br-lan")  # the home side of the router
@@ -146,12 +156,12 @@ data:
 
 
     def summarize(nlbw, hosts):
-        """Devices, kinds of traffic, and each device's biggest kinds, all for the month so far.
+        """Devices, kinds of traffic, and every device and kind pair, all for the month so far.
         Down is what the device received, up is what it sent."""
         rows = table(nlbw)
         devices, kinds, pairs = {}, {}, []
         for r in rows:
-            kind = r.get("layer7") or f'{r.get("proto", "?")} {r.get("port", "")}'.strip()
+            kind = r.get("layer7") or ("Other" if r.get("proto") == "IP" else f'{r.get("proto", "?")} {r.get("port", "")}'.strip())
             for bucket, key in ((devices, r["ip"]), (kinds, kind)):
                 b = bucket.setdefault(key, {"conns": 0, "down": 0, "up": 0})
                 b["conns"] += r["conns"]
@@ -167,7 +177,7 @@ data:
         for d in device_rows:
             d["name"] = hosts.get(d["ip"], "")
         pairs.sort(key=lambda x: -(x["down"] + x["up"]))
-        return {"devices": device_rows, "kinds": listed(kinds, "kind"), "pairs": pairs[:25]}
+        return {"devices": device_rows, "kinds": listed(kinds, "kind"), "pairs": pairs}
 
 
     def daily(report, internet_side):
@@ -223,6 +233,7 @@ data:
         otherwise every long-lived connection would count all its past traffic as new."""
         previous = live.get("seen", {})
         first = not live.get("ready")
+        dt = max(1.0, now - live.get("at", now))
         current, by_ip, by_dest, conns = {}, {}, {}, {}
         for f in flows:
             current[f["key"]] = (f["down"], f["up"])
@@ -241,36 +252,66 @@ data:
             dest = by_dest.setdefault(f'{f["remote"]}|{f["port"]}|{f["proto"]}', {"down": 0, "up": 0, "who": {}})
             dest["down"] += down
             dest["up"] += up
-            dest["who"][f["client"]] = 1
+            who = dest["who"].setdefault(f["client"], [0, 0])
+            who[0] += down
+            who[1] += up
+        samples = live.setdefault("samples", deque())
         if first:
             live["since"] = now
-        live.setdefault("samples", deque()).append({"t": now, "ip": by_ip, "dest": by_dest})
-        while live["samples"] and now - live["samples"][0]["t"] > WINDOW:
-            live["samples"].popleft()
+        else:
+            biggest = sorted(by_dest.items(), key=lambda kv: -(kv[1]["down"] + kv[1]["up"]))[:DEST_KEEP]
+            samples.append({"t": now, "dt": dt, "ip": by_ip, "dest": dict(biggest)})
+        while samples and now - samples[0]["t"] > HISTORY:
+            samples.popleft()
         live.update(seen=current, conns=conns, ready=True, at=now)
 
 
-    def live_summary(live, hosts, now, ranges=(), dns=None):
-        """The last WINDOW seconds, added up per device and per place the traffic went."""
+    def spark(values, points=24):
+        """At most `points` numbers for a small trend line, by averaging neighbours."""
+        if len(values) <= points:
+            return [round(v) for v in values]
+        step = len(values) / points
+        out = []
+        for i in range(points):
+            chunk = values[int(i * step):int((i + 1) * step)] or [0]
+            out.append(round(sum(chunk) / len(chunk)))
+        return out
+
+
+    def live_summary(live, hosts, now, ranges=(), dns=None, window=WINDOW, device=None):
+        """The last `window` seconds: a rate for every reading (for the chart), each device with a small trend, and the
+        places the traffic went. With `device` set (an address), the chart, totals and places are only that device's."""
         if not live.get("ready"):
             return {"ready": False, "error": live.get("error")}
-        devices, dests = {}, {}
-        for sample in live["samples"]:
-            for ip, v in sample["ip"].items():
+        samples = [s for s in live["samples"] if now - s["t"] <= window]
+        devices, dests, series = {}, {}, []
+        total = {"down": 0, "up": 0}
+        for s in samples:
+            down = up = 0
+            for ip, v in s["ip"].items():
                 d = devices.setdefault(ip, {"down": 0, "up": 0})
                 d["down"] += v["down"]
                 d["up"] += v["up"]
-            for key, v in sample["dest"].items():
-                d = dests.setdefault(key, {"down": 0, "up": 0, "who": {}})
-                d["down"] += v["down"]
-                d["up"] += v["up"]
-                d["who"].update(v["who"])
-        rows = [{"ip": ip, "name": hosts.get(ip, ""), "conns": live["conns"].get(ip, 0), **v} for ip, v in devices.items()]
+                if device in (None, ip):
+                    down += v["down"]
+                    up += v["up"]
+            total["down"] += down
+            total["up"] += up
+            series.append({"t": round(s["t"]), "down": round(down * 8 / s["dt"]), "up": round(up * 8 / s["dt"])})
+            for key, v in s["dest"].items():
+                for ip, (d_down, d_up) in v["who"].items():
+                    if device in (None, ip):
+                        w = dests.setdefault(key, {}).setdefault(ip, [0, 0])
+                        w[0] += d_down
+                        w[1] += d_up
+        trend = {ip: [sum(s["ip"].get(ip, {"down": 0, "up": 0}).values()) * 8 / s["dt"] for s in samples] for ip in devices}
+        rows = [{"ip": ip, "name": hosts.get(ip, ""), "conns": live["conns"].get(ip, 0), "spark": spark(trend[ip]), **v}
+                for ip, v in devices.items()]
         # What an address is called, best first: a range you named, the name a device asked DNS for, a built-in range.
         # Addresses with the same name join one row, whatever their port; any other stays one row per address and port.
         dns = dns or {}
         grouped = {}
-        for key, v in dests.items():
+        for key, by_who in dests.items():
             remote, port, proto = key.split("|")
             mine, name, common = label_for(remote, ranges, "mine"), dns.get(remote), label_for(remote, ranges, "common")
             if mine:
@@ -284,9 +325,10 @@ data:
             g = grouped.setdefault(group, {"remote": show, "kind": kind, "addresses": {}, "ports": {}, "who": {}, "down": 0, "up": 0})
             g["addresses"][remote] = 1
             g["ports"][f"{proto} {port}"] = 1
-            g["who"].update(v["who"])
-            g["down"] += v["down"]
-            g["up"] += v["up"]
+            for ip, (d_down, d_up) in by_who.items():
+                g["who"][ip] = 1
+                g["down"] += d_down
+                g["up"] += d_up
         places = []
         for g in grouped.values():
             who = sorted(hosts.get(ip) or ip for ip in g["who"])
@@ -297,8 +339,14 @@ data:
                            "ports": ", ".join(ports[:3]) + (" and more" if len(ports) > 3 else ""),
                            "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""), "down": g["down"], "up": g["up"]})
         by_size = lambda x: -(x["down"] + x["up"])
-        return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []), "dns_error": live.get("dns_error"), "dns_known": len(dns), "span": max(1, min(WINDOW, now - live["since"])),
-                "devices": sorted(rows, key=by_size)[:15], "places": sorted(places, key=by_size)[:15]}
+        recent = series[-3:] or [{"down": 0, "up": 0}]
+        return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []),
+                "dns_error": live.get("dns_error"), "dns_known": len(dns), "window": window, "device": device,
+                "span": max(1, min(window, now - live["since"])), "interval": LIVE_EVERY, "series": series,
+                "rate": {k: round(sum(r[k] for r in recent) / len(recent)) for k in ("down", "up")},
+                "peak": {k: max([r[k] for r in series] or [0]) for k in ("down", "up")},
+                "total": total, "open": live["conns"].get(device, 0) if device else sum(live["conns"].values()),
+                "devices": sorted(rows, key=by_size)[:20], "places": sorted(places, key=by_size)[:15]}
 
 
     def dns_addresses(answer):
@@ -416,19 +464,6 @@ data:
 
 
     # ---------- the page ----------
-    def size(n):
-        n = float(n)
-        for unit in ("B", "KB", "MB", "GB", "TB"):
-            if n < 1000 or unit == "TB":
-                return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
-            n /= 1000
-
-
-    def rate(nbytes, seconds):
-        bits = nbytes * 8 / max(seconds, 1)
-        return f"{bits / 1e6:.1f} Mbit/s" if bits >= 1e5 else f"{bits / 1e3:.0f} kbit/s"
-
-
     def age(seconds):
         if seconds < 120:
             return f"{int(seconds)} seconds ago"
@@ -437,102 +472,45 @@ data:
         return f"{seconds / 3600:.1f} hours ago"
 
 
-    def esc(value):
-        return html.escape(str(value))
-
-
-    def rows_html(rows, columns):
-        biggest = max([r["down"] + r["up"] for r in rows] or [1]) or 1
+    def notices(state, live, now):
+        """Things the reader should know before trusting the numbers, as plain sentences."""
         out = []
-        for r in rows:
-            cells = "".join(f"<td>{c(r)}</td>" for c in columns)
-            width = 100 * (r["down"] + r["up"]) / biggest
-            out.append(f'<tr style="--w:{width:.0f}%">{cells}</tr>')
-        return "".join(out)
-
-
-    def section(title, note, head, body):
-        heads = "".join(f"<th>{h}</th>" for h in head)
-        return f"<section><h2>{title}</h2><p class=note>{note}</p><table><tr>{heads}</tr>{body}</table></section>"
-
-
-    def live_html(live):
-        if not live:
-            return ""
-        error = f"<p class=bad>Can't read the connection table: {esc(live['error'])}</p>" if live.get("error") else ""
+        if state.get("error"):
+            since = f" The monthly numbers are from {age(now - state['at'])}." if state.get("at") else ""
+            out.append(f"Can't read the router: {state['error']}.{since}")
+        data = state.get("data")
+        if data and not data["devices"]:
+            out.append("nlbwmon on the router has no traffic this month. Either the month just began, or it stopped counting: "
+                       "run /etc/init.d/nlbwmon restart on the router.")
+        if live.get("error"):
+            out.append(f"Can't read the connection table, so Right now may be stale: {live['error']}")
         if live.get("dns_error"):
-            error += f"<p class=bad>Can't read the DNS log, so addresses show without names: {esc(live['dns_error'])}</p>"
-        error += "".join(f"<p class=bad>Ignored in your ranges: {esc(p)}</p>" for p in live.get("problems", []))
-        if not live["ready"]:
-            return error + "<section><h2>Right now</h2><p class=note>Taking the first reading. Numbers appear after the next one.</p></section>"
-        span = live["span"]
-        minutes = f"{span / 60:.0f} minutes" if span >= 90 else f"{span:.0f} seconds"
-        if not live["devices"]:
-            return error + f"<section><h2>Right now</h2><p class=note>Nothing moved in the last {minutes}.</p></section>"
-        down, up = (lambda r: f'{size(r["down"])} <small>{rate(r["down"], span)}</small>'), (lambda r: f'{size(r["up"])} <small>{rate(r["up"], span)}</small>')
-        who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
-        where = lambda r: (f"<b>{esc(r['remote'])}</b>" if r["kind"] == "range" else
-                           esc(r["remote"]) + (f" <small>{esc(r['extra'])}</small>" if r["extra"] else ""))
-        out = error + section("Right now: devices", f"Internet traffic in the last {minutes}, from the router's open connections. Only connections open at a reading are seen, so very short ones can be missed.",
-                              ["Device", "Open", "Down", "Up"], rows_html(live["devices"], [who, lambda r: r["conns"], down, up]))
-        out += section("Right now: where it went", f"The same {minutes}, by the address at the other end. Names are what the devices asked DNS for; a range you named is bold. Addresses with one name are added together.",
-                       ["Address", "Port", "From", "Down", "Up"],
-                       rows_html(live["places"], [where,
-                                                  lambda r: esc(r["ports"]), lambda r: esc(r["who"]), down, up]))
+            out.append(f"Can't read the DNS log, so addresses show without names: {live['dns_error']}")
+        out += [f"Ignored in your ranges: {problem}" for problem in live.get("problems", [])]
         return out
 
 
-    def render(state, now=None, live=None):
-        now = now or time.time()
-        data, at, error = state.get("data"), state.get("at"), state.get("error")
-        banner = ""
-        if error:
-            since = f" The numbers below are from {age(now - at)}." if at else ""
-            banner += f"<p class=bad>Can't read the router: {esc(error)}.{since}</p>"
-        body = live_html(live)
-        if not data:
-            body += "<p>Nothing yet.</p>"
-            stamp = "No answer from the router yet"
-        else:
-            stamp = f"Updated {age(now - at)}"
-            if not data["devices"]:
-                banner += ("<p class=bad>nlbwmon on the router has no traffic this month. Either the month just began, or it "
-                           "stopped counting: run <code>/etc/init.d/nlbwmon restart</code> on the router.</p>")
-            total_down = sum(d["down"] for d in data["devices"])
-            total_up = sum(d["up"] for d in data["devices"])
-            who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
-            down, up = (lambda r: size(r["down"])), (lambda r: size(r["up"]))
-            body += section("Devices this month", f"Traffic with the internet. {size(total_down)} down, {size(total_up)} up in all.",
-                           ["Device", "Connections", "Down", "Up"],
-                           rows_html(data["devices"], [who, lambda r: r["conns"], down, up]))
-            body += section("Kinds of traffic this month", "What the router recognised the traffic as.",
-                            ["Kind", "Connections", "Down", "Up"],
-                            rows_html(data["kinds"], [lambda r: esc(r["kind"]), lambda r: r["conns"], down, up]))
-            host = {d["ip"]: d["name"] for d in data["devices"]}
-            body += section("Biggest device and traffic pairs", "Top 25 this month.", ["Device", "Kind", "Down", "Up"],
-                            rows_html(data["pairs"], [lambda r: esc(host.get(r["ip"]) or r["ip"]), lambda r: esc(r["kind"]), down, up]))
-            for key, title, note in (("wan", "Internet connection by day", "What crosses the WAN port (what the provider sees)."),
-                                     ("lan", "Home network by day", "Everything the router passes on the home side, so it also counts traffic between home networks.")):
-                if data[key]:
-                    days = [{**d, "conns": ""} for d in data[key][:14]]
-                    body += section(title, note, ["Day", "Down", "Up"],
-                                    rows_html(days, [lambda r: esc(r["date"]), down, up]))
-                else:
-                    body += f"<section><h2>{title}</h2><p class=note>No data yet.</p></section>"
-        return f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    <meta http-equiv=refresh content=60><title>Internet traffic</title>
-    <style>
-    :root{{color-scheme:light dark;font:15px/1.4 system-ui,sans-serif}}
-    body{{max-width:900px;margin:1.5rem auto;padding:0 1rem}}
-    h1{{margin:0}} h2{{margin:2rem 0 .1rem;font-size:1.1rem}} .note,small,.stamp{{opacity:.65}} .note{{margin:.1rem 0 .5rem}}
-    table{{width:100%;border-collapse:collapse}} th,td{{text-align:left;padding:.25rem .5rem}} th:not(:first-child),td:not(:first-child){{text-align:right}}
-    tr:not(:first-child){{background:linear-gradient(90deg,#4a90d933 var(--w),transparent var(--w))}}
-    .bad{{background:#c0392b33;border-left:4px solid #c0392b;padding:.5rem .75rem}}
-    </style></head><body><h1>Internet traffic</h1><div class=stamp>{stamp}. Numbers come from the router's nlbwmon and vnstat.</div>
-    {banner}{body}</body></html>"""
+    def snapshot(state, live, now, device=None):
+        """Everything the page draws, as one JSON-able answer. With `device`, the month's kinds and totals are that
+        device's; the daily totals from vnstat are for the whole network either way."""
+        data, month = state.get("data"), None
+        if data:
+            mine = [d for d in data["devices"] if device in (None, d["ip"])]
+            kinds = data["kinds"]
+            if device:
+                by_kind = {}
+                for pair in data["pairs"]:
+                    if pair["ip"] == device:
+                        k = by_kind.setdefault(pair["kind"], {"kind": pair["kind"], "conns": 0, "down": 0, "up": 0})
+                        for field in ("conns", "down", "up"):
+                            k[field] += pair[field]
+                kinds = sorted(by_kind.values(), key=lambda x: -(x["down"] + x["up"]))
+            month = {"devices": data["devices"][:20], "kinds": kinds[:15], "wan": data["wan"][:14], "lan": data["lan"][:14],
+                     "total": {"down": sum(d["down"] for d in mine), "up": sum(d["up"] for d in mine)}}
+        return {"now": round(now), "updated": round(state["at"]) if state.get("at") else None,
+                "notices": notices(state, live, now), "windows": list(WINDOWS), "month": month, "live": live}
 
 
-    # ---------- serving ----------
     STATE = {}
     LIVE = {}
     LOCK = threading.Lock()
@@ -603,23 +581,38 @@ data:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            with LOCK:
-                state = dict(STATE)
-                now = time.time()
-                live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now, RANGES, DNS)
-            path = self.path.split("?")[0]
-            if path == "/health":
+            url = urllib.parse.urlparse(self.path)
+            query = urllib.parse.parse_qs(url.query)
+            if url.path == "/health":
                 kind, body = "text/plain", b"ok"
-            elif path == "/api":
-                kind, body = "application/json", json.dumps({**state, "live": live}).encode()
-            elif path == "/":
-                kind, body = "text/html; charset=utf-8", render(state, live=live).encode()
+            elif url.path == "/api":
+                try:
+                    window = int(query.get("window", [WINDOW])[0])
+                except ValueError:
+                    window = WINDOW
+                try:
+                    device = str(ipaddress.ip_address(query.get("device", [""])[0]))
+                except ValueError:
+                    device = None
+                with LOCK:
+                    state, now = dict(STATE), time.time()
+                    live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now, RANGES, DNS,
+                                        window if window in WINDOWS else WINDOW, device)
+                kind, body = "application/json", json.dumps(snapshot(state, live, now, device)).encode()
+            elif url.path == "/":
+                try:  # read each time, so a changed page shows without a restart
+                    with open(PAGE, "rb") as f:
+                        kind, body = "text/html; charset=utf-8", f.read()
+                except OSError:
+                    self.send_error(500, "page.html is missing")
+                    return
             else:
                 self.send_error(404)
                 return
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -642,6 +635,496 @@ data:
         threading.Thread(target=live_loop, daemon=True).start()
         threading.Thread(target=names_loop, daemon=True).start()
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+  page.html: |
+    <!doctype html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Internet traffic</title>
+    <style>
+    /* Colours are the validated reference palette (blue and orange are its first two categorical slots). The dark
+       values are their own steps for the dark surface, not an inversion. Auto follows the OS; the button overrides. */
+    :root {
+      color-scheme: light;
+      --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+      --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,.10); --wash: rgba(11,11,11,.05);
+      --s1: #257de0; --s2: #f47230; --bad: #dc3c3d; --bad-wash: rgba(220,60,61,.10);
+      font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:where(:not([data-theme="light"])) {
+        color-scheme: dark;
+        --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+        --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,.10); --wash: rgba(255,255,255,.06);
+        --s1: #338ced; --s2: #e76624; --bad-wash: rgba(220,60,61,.18);
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,.10); --wash: rgba(255,255,255,.06);
+      --s1: #338ced; --s2: #e76624; --bad-wash: rgba(220,60,61,.18);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); }
+    button, select { font: inherit; color: inherit; }
+    main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; transition: opacity .2s; }
+    main.loading { opacity: .6; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    :focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; }
+    h1 { font-size: 22px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+    .status { color: var(--ink-2); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--s1); display: inline-block; }
+    .status.stale i { background: var(--bad); }
+    .spacer { flex: 1; }
+    .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; }
+    .seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; background: var(--surface); }
+    .seg button { border: 0; background: none; padding: 6px 12px; cursor: pointer; color: var(--ink-2); }
+    .seg button + button { border-left: 1px solid var(--ring); }
+    .seg button:hover { background: var(--wash); }
+    .seg button[aria-pressed="true"] { color: var(--ink); font-weight: 650; background: var(--wash); }
+    .seg button[aria-pressed="true"]::before { content: "\2713\00a0"; }
+    select, .btn { border: 1px solid var(--ring); background: var(--surface); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+    .btn:hover { background: var(--wash); }
+    .chip { color: var(--ink-2); font-size: 13px; }
+
+    .notice { display: flex; gap: 10px; align-items: flex-start; background: var(--bad-wash); border-left: 4px solid var(--bad);
+      border-radius: 0 8px 8px 0; padding: 10px 14px; margin-bottom: 12px; }
+    .notice b { color: var(--bad); white-space: nowrap; }
+
+    .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 16px 18px; min-width: 0; }
+    .card h2 { font-size: 15px; margin: 0; font-weight: 650; }
+    .card .sub { color: var(--ink-2); font-size: 13px; margin: 2px 0 12px; }
+    .card-head { display: flex; align-items: baseline; gap: 12px; }
+    .card-head .btn { margin-left: auto; padding: 2px 10px; font-size: 13px; color: var(--ink-2); }
+    .grid { display: grid; gap: 12px; margin-bottom: 12px; }
+    .kpis { grid-template-columns: 2fr repeat(4, 1fr); }
+    .two { grid-template-columns: 1fr 1fr; }
+    @media (max-width: 960px) { .kpis { grid-template-columns: 1fr 1fr; } .kpis .hero { grid-column: 1 / -1; } .two { grid-template-columns: 1fr; } }
+    h3 { font-size: 13px; margin: 20px 0 8px; color: var(--ink-2); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+
+    .tile .label { color: var(--ink-2); font-size: 13px; }
+    .tile .value { font-size: 28px; font-weight: 650; line-height: 1.15; margin-top: 2px; }
+    .tile .note { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+    .hero .value { font-size: 56px; letter-spacing: -.02em; line-height: 1.05; }
+    .unit { font-size: 15px; font-weight: 500; color: var(--ink-2); margin-left: 4px; letter-spacing: 0; }
+    .hero .unit { font-size: 20px; margin-left: 6px; }
+    .tile svg.spark { display: block; margin-top: 8px; }
+
+    .legend { display: flex; gap: 16px; color: var(--ink-2); font-size: 13px; margin-bottom: 4px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i { width: 14px; height: 2px; border-radius: 1px; display: inline-block; }
+    .k1 { background: var(--s1); } .k2 { background: var(--s2); }
+    .chart { width: 100%; }
+    .chart svg { display: block; width: 100%; overflow: visible; }
+    svg text { fill: var(--ink-2); font: 12px system-ui, sans-serif; }
+    svg .grid { stroke: var(--grid); stroke-width: 1; } svg .axis { stroke: var(--axis); stroke-width: 1; }
+    svg .l1 { stroke: var(--s1); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    svg .l2 { stroke: var(--s2); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    svg .a1 { fill: var(--s1); opacity: .10; } svg .a2 { fill: var(--s2); opacity: .10; }
+    svg .d1 { fill: var(--s1); stroke: var(--surface); stroke-width: 2; } svg .d2 { fill: var(--s2); stroke: var(--surface); stroke-width: 2; }
+    svg .b1 { fill: var(--s1); } svg .b2 { fill: var(--s2); }
+    svg .b1:hover, svg .b2:hover { opacity: .85; }
+    svg .cross { stroke: var(--axis); stroke-width: 1; }
+    svg .sp { stroke: var(--s1); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    svg .spd { fill: var(--s1); stroke: var(--surface); stroke-width: 2; }
+    .empty { color: var(--ink-2); padding: 24px 0; text-align: center; }
+
+    .card [data-table] { display: none; }
+    .card.as-table [data-chart] { display: none; }
+    .card.as-table [data-table] { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); }
+    th { color: var(--ink-2); font-weight: 600; font-size: 13px; }
+    th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+
+    .rows { display: flex; flex-direction: column; gap: 2px; }
+    .row { display: block; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 8px;
+      padding: 7px 8px; }
+    button.row { cursor: pointer; } button.row:hover { background: var(--wash); }
+    .row[aria-pressed="true"] { border-color: var(--s1); background: var(--wash); }
+    .row .top { display: flex; align-items: center; gap: 10px; }
+    .row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 0; }
+    .row .name small { font-weight: 400; color: var(--ink-2); margin-left: 6px; }
+    .row .tot { font-weight: 650; white-space: nowrap; width: 76px; text-align: right; flex: none; }
+    .row .bar { height: 8px; margin: 5px 0 3px; }
+    .row .bar i { display: block; height: 100%; background: var(--s1); border-radius: 0 4px 4px 0; min-width: 2px; }
+    .row .meta { display: flex; gap: 12px; color: var(--ink-2); font-size: 13px; }
+    .row .meta span { white-space: nowrap; }
+    .row .meta span:last-child { flex: 1 1 0; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+    .row .sp-wrap { flex: none; width: 64px; height: 22px; }
+    .tag { font-size: 11px; border: 1px solid var(--ring); border-radius: 4px; padding: 0 5px; color: var(--ink-2); margin-left: 6px; font-weight: 500; }
+
+    #tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); border: 1px solid var(--ring);
+      border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.18); font-size: 13px; display: none; max-width: 300px; }
+    #tip .t { color: var(--ink-2); margin-bottom: 4px; }
+    #tip .r { display: flex; align-items: center; gap: 8px; }
+    #tip .r i { width: 10px; height: 2px; border-radius: 1px; flex: none; }
+    #tip .r b { margin-left: auto; padding-left: 14px; font-size: 14px; }
+    footer { color: var(--ink-2); font-size: 13px; margin-top: 20px; }
+    @media (forced-colors: active) { .row .bar i, svg .b1, svg .b2 { forced-color-adjust: none; } }
+    </style>
+    </head>
+    <body>
+    <main id="app" aria-live="off">
+      <header>
+        <h1>Internet traffic</h1>
+        <span class="status" id="status"><i></i><span>Loading…</span></span>
+        <span class="spacer"></span>
+        <button class="btn" id="theme" type="button" aria-label="Colour theme"></button>
+      </header>
+      <div class="filters" id="filters"></div>
+      <div id="notices"></div>
+      <div class="grid kpis" id="kpis"></div>
+      <section class="card" id="c-through" style="margin-bottom:12px"></section>
+      <div class="grid two">
+        <section class="card" id="c-devices"></section>
+        <section class="card" id="c-places"></section>
+      </div>
+      <h3>This month</h3>
+      <div class="grid two">
+        <section class="card" id="c-mdevices"></section>
+        <section class="card" id="c-kinds"></section>
+      </div>
+      <div class="grid two">
+        <section class="card" id="c-wan"></section>
+        <section class="card" id="c-lan"></section>
+      </div>
+      <footer id="foot"></footer>
+    </main>
+    <div id="tip" role="status"></div>
+    <script>
+    "use strict";
+    // ---------- small helpers (text only ever goes in with textContent) ----------
+    const $ = (s) => document.querySelector(s);
+    function h(tag, props, ...kids) {
+      const e = document.createElement(tag);
+      for (const [k, v] of Object.entries(props || {})) {
+        if (k.startsWith("aria-") && typeof v === "boolean") { e.setAttribute(k, String(v)); continue; }  // aria-pressed="false" must exist
+        if (v == null || v === false) continue;
+        if (k === "class") e.className = v;
+        else if (k === "text") e.textContent = v;
+        else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+        else e.setAttribute(k, v === true ? "" : v);
+      }
+      for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+      return e;
+    }
+    const NS = "http://www.w3.org/2000/svg";
+    function s(tag, props, ...kids) {
+      const e = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(props || {})) {
+        if (v == null || v === false) continue;
+        if (k === "text") e.textContent = v;
+        else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+        else e.setAttribute(k, v);
+      }
+      for (const kid of kids.flat()) if (kid) e.append(kid);
+      return e;
+    }
+    function put(el, ...kids) { el.replaceChildren(...kids.flat(2).filter((k) => k != null && k !== false)); }
+    const fmt = {
+      bytes(n) {
+        if (n < 1000) return Math.round(n) + " B";
+        const u = ["KB", "MB", "GB", "TB"]; let i = -1;
+        do { n /= 1000; i++; } while (n >= 1000 && i < 3);
+        return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+      },
+      rateParts(bps) {
+        if (bps >= 1e9) return [(bps / 1e9).toFixed(2), "Gbit/s"];
+        if (bps >= 1e6) return [(bps / 1e6).toFixed(bps >= 1e8 ? 0 : 1), "Mbit/s"];
+        return [Math.round(bps / 1e3), "kbit/s"];
+      },
+      rate(bps) { return this.rateParts(bps).join(" "); },
+      clock: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }),
+      clockS: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }),
+      ago(sec) { return sec < 90 ? Math.max(0, Math.round(sec)) + " s ago" : Math.round(sec / 60) + " min ago"; },
+    };
+    // A round number at or above x/n, for axis ticks.
+    function niceStep(max, n) {
+      const raw = (max || 1) / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+      return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+    }
+
+    // ---------- state ----------
+    const q = new URLSearchParams(location.hash.slice(1));
+    const state = {
+      window: Number(q.get("window")) || 300, device: q.get("device") || "", data: null, sig: "", tables: {}, observers: [],
+      theme: localStorage.getItem("netmon-theme") || "auto",
+    };
+    function remember() {
+      const p = new URLSearchParams();
+      if (state.window !== 300) p.set("window", state.window);
+      if (state.device) p.set("device", state.device);
+      history.replaceState(null, "", "#" + p);
+    }
+    function applyTheme() {
+      if (state.theme === "auto") document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.dataset.theme = state.theme;
+      $("#theme").textContent = "Theme: " + state.theme[0].toUpperCase() + state.theme.slice(1);
+    }
+    $("#theme").addEventListener("click", () => {
+      state.theme = { auto: "light", light: "dark", dark: "auto" }[state.theme];
+      localStorage.setItem("netmon-theme", state.theme); applyTheme();
+    });
+    applyTheme();
+
+    // ---------- tooltip ----------
+    const tip = $("#tip");
+    function showTip(x, y, title, rows) {
+      put(tip, h("div", { class: "t", text: title }),
+        rows.map((r) => h("div", { class: "r" }, r.key ? h("i", { class: r.key }) : null, h("span", { text: r.label }), h("b", { text: r.value }))));
+      tip.style.display = "block";
+      const w = tip.offsetWidth, hh = tip.offsetHeight;
+      tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - w - 8)) + "px";
+      tip.style.top = Math.max(8, Math.min(y + 14, innerHeight - hh - 8)) + "px";
+    }
+    const hideTip = () => { tip.style.display = "none"; };
+
+    // ---------- pieces ----------
+    function sparkline(values, w, hgt) {
+      const svg = s("svg", { class: "spark", viewBox: `0 0 ${w} ${hgt}`, width: w, height: hgt, "aria-hidden": "true", preserveAspectRatio: "none" });
+      if (values.length < 2) return svg;
+      const max = Math.max(...values, 1), pad = 4;
+      const pt = (v, i) => [pad + (i * (w - 2 * pad)) / (values.length - 1), hgt - pad - (v / max) * (hgt - 2 * pad)];
+      svg.append(s("polyline", { class: "sp", points: values.map((v, i) => pt(v, i).join(",")).join(" ") }));
+      const [x, y] = pt(values[values.length - 1], values.length - 1);
+      svg.append(s("circle", { class: "spd", cx: x, cy: y, r: 4 }));
+      return svg;
+    }
+    function card(el, title, sub, build) {
+      // The chart and its table twin live in the same card; the button flips between them.
+      const key = el.id;
+      const body = build();
+      el.className = "card" + (state.tables[key] ? " as-table" : "");
+      put(el,
+        h("div", { class: "card-head" }, h("h2", { text: title }),
+          body.table ? h("button", { class: "btn", type: "button", "aria-pressed": !!state.tables[key], text: state.tables[key] ? "Chart" : "Table",
+            onclick: () => { state.tables[key] = !state.tables[key]; paint(); } }) : null),
+        h("p", { class: "sub", text: sub }),
+        body.legend || null,
+        h("div", { "data-chart": true }, body.chart),
+        body.table ? h("div", { "data-table": true }, body.table) : null);
+    }
+    function makeTable(head, rows) {
+      return h("table", null, h("tr", null, head.map((t) => h("th", { scope: "col", text: t }))),
+        rows.map((r) => h("tr", null, r.map((c, i) => (i ? h("td", { text: c }) : h("th", { scope: "row", text: c, style: "font-weight:400;color:inherit;font-size:inherit" }))))));
+    }
+    function legend(items) {
+      return h("div", { class: "legend" }, items.map(([k, t]) => h("span", null, h("i", { class: k }), t)));
+    }
+    // Charts redraw at their own width, so the text stays the same size on every screen.
+    function responsive(host, draw) {
+      const go = () => { const w = host.clientWidth; if (w > 0) host.replaceChildren(draw(w)); };
+      const ro = new ResizeObserver(go); ro.observe(host); state.observers.push(ro);
+      return host;
+    }
+
+    function lineChart(series, window_) {
+      const host = h("div", { class: "chart" });
+      return responsive(host, (W) => {
+        const H = 250, m = { l: 62, r: 92, t: 12, b: 28 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+        const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, tabindex: 0, role: "img",
+          "aria-label": "Download and upload rate over the selected time. The table view has the same numbers." });
+        const t0 = series[0].t, t1 = series[series.length - 1].t, span = Math.max(1, t1 - t0);
+        const max = Math.max(...series.map((p) => Math.max(p.down, p.up)), 1e5);
+        const step = niceStep(max, 4), top = step * 4, X = (t) => m.l + ((t - t0) / span) * pw, Y = (v) => m.t + ph - (v / top) * ph;
+        for (let i = 0; i <= 4; i++) {
+          const v = step * i, y = Y(v);
+          svg.append(s("line", { class: i ? "grid" : "axis", x1: m.l, x2: W - m.r, y1: y, y2: y }), s("text", { x: m.l - 8, y: y + 4, "text-anchor": "end", text: i ? fmt.rate(v) : "0" }));
+        }
+        const ticks = Math.max(1, Math.min(6, Math.floor(pw / (span < 1200 ? 130 : 90))));
+        for (let i = 0; i <= ticks; i++) {
+          const t = t0 + (span * i) / ticks;
+          svg.append(s("text", { x: X(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", text: (span < 1200 ? fmt.clockS : fmt.clock).format(t * 1000) }));
+        }
+        for (const [key, cls] of [["down", 1], ["up", 2]]) {
+          const pts = series.map((p) => `${X(p.t).toFixed(1)},${Y(p[key]).toFixed(1)}`);
+          svg.append(s("polygon", { class: "a" + cls, points: `${X(t0)},${Y(0)} ${pts.join(" ")} ${X(t1)},${Y(0)}` }), s("polyline", { class: "l" + cls, points: pts.join(" ") }));
+        }
+        // End dots with their values; the lower label is left out when the two would touch (the legend and tooltip carry it).
+        const last = series[series.length - 1], yd = Y(last.down), yu = Y(last.up);
+        svg.append(s("circle", { class: "d1", cx: X(t1), cy: yd, r: 4 }), s("circle", { class: "d2", cx: X(t1), cy: yu, r: 4 }));
+        const hi = last.down >= last.up ? "down" : "up", lo = hi === "down" ? "up" : "down";
+        svg.append(s("text", { x: X(t1) + 10, y: Y(last[hi]) + 4, text: fmt.rate(last[hi]) }));
+        if (Math.abs(yd - yu) >= 16) svg.append(s("text", { x: X(t1) + 10, y: Y(last[lo]) + 4, text: fmt.rate(last[lo]) }));
+        const cross = s("line", { class: "cross", y1: m.t, y2: m.t + ph, style: "display:none" });
+        const dd = s("circle", { class: "d1", r: 4, style: "display:none" }), du = s("circle", { class: "d2", r: 4, style: "display:none" });
+        svg.append(cross, dd, du);
+        const at = (i, cx, cy) => {
+          const p = series[i], x = X(p.t);
+          cross.setAttribute("x1", x); cross.setAttribute("x2", x); dd.setAttribute("cx", x); dd.setAttribute("cy", Y(p.down)); du.setAttribute("cx", x); du.setAttribute("cy", Y(p.up));
+          for (const e of [cross, dd, du]) e.style.display = "";
+          const box = svg.getBoundingClientRect();
+          showTip(cx ?? box.left + x, cy ?? box.top + m.t, fmt.clockS.format(p.t * 1000),
+            [{ key: "k1", label: "Download", value: fmt.rate(p.down) }, { key: "k2", label: "Upload", value: fmt.rate(p.up) }]);
+        };
+        const near = (ev) => { const r = svg.getBoundingClientRect(), tx = t0 + ((ev.clientX - r.left - m.l) / pw) * span; let b = 0;
+          series.forEach((p, i) => { if (Math.abs(p.t - tx) < Math.abs(series[b].t - tx)) b = i; }); return b; };
+        let idx = series.length - 1;
+        svg.addEventListener("pointermove", (ev) => { idx = near(ev); at(idx, ev.clientX, ev.clientY); });
+        svg.addEventListener("pointerleave", () => { for (const e of [cross, dd, du]) e.style.display = "none"; hideTip(); });
+        svg.addEventListener("keydown", (ev) => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault();
+          idx = Math.max(0, Math.min(series.length - 1, idx + (ev.key === "ArrowLeft" ? -1 : 1))); at(idx); } });
+        svg.addEventListener("blur", () => { for (const e of [cross, dd, du]) e.style.display = "none"; hideTip(); });
+        return svg;
+      });
+    }
+
+    function dayChart(days) {
+      // Stacked columns, oldest first: download at the bottom, upload on top, a 2px gap between them.
+      const host = h("div", { class: "chart" });
+      return responsive(host, (W) => {
+        const H = 230, m = { l: 62, r: 8, t: 12, b: 28 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+        const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Download and upload per day. The table view has the same numbers." });
+        const max = Math.max(...days.map((d) => d.down + d.up), 1), step = niceStep(max, 4), top = step * 4, Y = (v) => m.t + ph - (v / top) * ph;
+        for (let i = 0; i <= 4; i++) {
+          const v = step * i, y = Y(v);
+          svg.append(s("line", { class: i ? "grid" : "axis", x1: m.l, x2: W - m.r, y1: y, y2: y }), s("text", { x: m.l - 8, y: y + 4, "text-anchor": "end", text: i ? fmt.bytes(v) : "0" }));
+        }
+        const slot = pw / days.length, bw = Math.min(24, slot - 6);
+        const every = Math.ceil(36 / slot);
+        days.forEach((d, i) => {
+          const x = m.l + slot * i + (slot - bw) / 2, hd = (d.down / top) * ph, hu = (d.up / top) * ph;
+          const tipf = (ev) => showTip(ev.clientX, ev.clientY, d.date, [{ key: "k1", label: "Download", value: fmt.bytes(d.down) }, { key: "k2", label: "Upload", value: fmt.bytes(d.up) }, { label: "Total", value: fmt.bytes(d.down + d.up) }]);
+          const bar = (cls, y, hh, rounded) => s("path", { class: cls,
+            d: rounded ? `M${x},${y + hh} V${y + 4} Q${x},${y} ${x + 4},${y} H${x + bw - 4} Q${x + bw},${y} ${x + bw},${y + 4} V${y + hh} Z` : `M${x},${y} h${bw} v${hh} h${-bw} Z` });
+          if (hd > 0) svg.append(bar("b1", Y(0) - hd, hd, hu < 1));
+          if (hu > 1) svg.append(bar("b2", Y(0) - hd - hu - (hd > 0 ? 2 : 0), hu, true));
+          // The hit area is the whole slot, taller than the bar.
+          svg.append(s("rect", { x: m.l + slot * i, y: m.t, width: slot, height: ph + 20, fill: "transparent", tabindex: 0, "aria-label": `${d.date}: ${fmt.bytes(d.down)} down, ${fmt.bytes(d.up)} up`,
+            onpointermove: tipf, onpointerleave: hideTip, onfocus: (ev) => { const r = ev.target.getBoundingClientRect(); showTip(r.left + r.width / 2, r.top, d.date, [{ key: "k1", label: "Download", value: fmt.bytes(d.down) }, { key: "k2", label: "Upload", value: fmt.bytes(d.up) }]); }, onblur: hideTip }));
+          if ((days.length - 1 - i) % every === 0) svg.append(s("text", { x: x + bw / 2, y: H - 6, "text-anchor": "middle", text: d.date.slice(5) }));
+        });
+        return svg;
+      });
+    }
+
+    function rankedRows(rows, opts) {
+      const max = Math.max(...rows.map((r) => r.down + r.up), 1);
+      return h("div", { class: "rows" }, rows.map((r) => {
+        const total = r.down + r.up, kids = [
+          h("div", { class: "top" }, h("span", { class: "name" }, opts.title(r)), opts.spark ? h("span", { class: "sp-wrap" }, sparkline(r.spark || [], 64, 22)) : null,
+            h("span", { class: "tot", text: fmt.bytes(total) })),
+          h("div", { class: "bar" }, h("i", { style: `width:${(100 * total) / max}%` })),
+          h("div", { class: "meta" }, h("span", { text: "↓ " + fmt.bytes(r.down) }), h("span", { text: "↑ " + fmt.bytes(r.up) }), h("span", { text: opts.meta ? opts.meta(r) : "" })),
+        ];
+        const hover = (ev) => showTip(ev.clientX, ev.clientY, opts.tipTitle(r), [{ label: "Down", value: fmt.bytes(r.down) }, { label: "Up", value: fmt.bytes(r.up) }, ...(opts.tipRows ? opts.tipRows(r) : [])]);
+        const common = { onpointermove: hover, onpointerleave: hideTip };
+        return opts.pick
+          ? h("button", { class: "row", type: "button", "aria-pressed": state.device === r.ip, ...common, onclick: () => pick(state.device === r.ip ? "" : r.ip) }, kids)
+          : h("div", { class: "row", tabindex: 0, onfocus: (ev) => { const b = ev.target.getBoundingClientRect(); showTip(b.left + 40, b.top, opts.tipTitle(r), [{ label: "Down", value: fmt.bytes(r.down) }, { label: "Up", value: fmt.bytes(r.up) }]); }, onblur: hideTip, ...common }, kids);
+      }));
+    }
+    const who = (r) => r.name || r.ip;
+    function deviceTitle(r) { return [who(r), r.name ? h("small", { text: r.ip }) : null]; }
+
+    // ---------- painting ----------
+    function pick(ip) { state.device = ip; remember(); load(true); }
+    function setWindow(w) { state.window = w; remember(); load(true); }
+
+    function paint() {
+      state.observers.forEach((o) => o.disconnect()); state.observers = [];
+      const d = state.data; if (!d) return;
+      const live = d.live, month = d.month, ready = live && live.ready;
+
+      const names = new Map();
+      [...(ready ? live.devices : []), ...(month ? month.devices : [])].forEach((r) => names.set(r.ip, r.name || ""));
+      const sel = h("select", { "aria-label": "Device", onchange: (ev) => pick(ev.target.value) },
+        h("option", { value: "", text: "All devices" }),
+        [...names].sort((a, b) => (a[1] || a[0]).localeCompare(b[1] || b[0])).map(([ip, n]) => h("option", { value: ip, text: n ? `${n} (${ip})` : ip, selected: ip === state.device })));
+      put($("#filters"),
+        h("div", { class: "seg", role: "group", "aria-label": "Time range" }, d.windows.map((w) => h("button", { type: "button", "aria-pressed": state.window === w, onclick: () => setWindow(w), text: w < 3600 ? w / 60 + " min" : "1 hour" }))),
+        sel, state.device ? h("button", { class: "btn", type: "button", onclick: () => pick(""), text: "Clear device" }) : null,
+        h("span", { class: "chip", text: "Range and device apply to everything below except the daily totals." }));
+
+      put($("#notices"), d.notices.map((n) => h("div", { class: "notice", role: "alert" }, h("b", { text: "Problem" }), h("span", { text: n }))));
+
+      const unit = (bps) => { const [v, u] = fmt.rateParts(bps); return [v, h("span", { class: "unit", text: u })]; };
+      const sparkOf = (key) => sparkline((live.series || []).slice(-24).map((p) => p[key]), key === "down" ? 240 : 120, 36);
+      put($("#kpis"), (ready ? [
+        h("div", { class: "card tile hero" }, h("div", { class: "label", text: "Download now" }), h("div", { class: "value" }, unit(live.rate.down)),
+          h("div", { class: "note", text: "Peak " + fmt.rate(live.peak.down) + " in this range" }), sparkOf("down")),
+        h("div", { class: "card tile" }, h("div", { class: "label", text: "Upload now" }), h("div", { class: "value" }, unit(live.rate.up)),
+          h("div", { class: "note", text: "Peak " + fmt.rate(live.peak.up) }), sparkOf("up")),
+        h("div", { class: "card tile" }, h("div", { class: "label", text: "Moved in range" }), h("div", { class: "value", text: fmt.bytes(live.total.down + live.total.up) }),
+          h("div", { class: "note", text: "↓ " + fmt.bytes(live.total.down) + "  ↑ " + fmt.bytes(live.total.up) })),
+        h("div", { class: "card tile" }, h("div", { class: "label", text: "Active devices" }), h("div", { class: "value", text: String(state.device ? 1 : live.devices.length) }),
+          h("div", { class: "note", text: state.device ? "the selected one" : "moved data in this range" })),
+        h("div", { class: "card tile" }, h("div", { class: "label", text: "Open connections" }), h("div", { class: "value", text: String(live.open) }),
+          h("div", { class: "note", text: state.device ? "from this device" : "to the internet" })),
+      ] : [h("div", { class: "card tile hero" }, h("div", { class: "label", text: "Right now" }), h("div", { class: "note", text: "Taking the first reading. Numbers appear after the next one (every " + (live && live.interval || 20) + " seconds)." }))]));
+
+      const thr = $("#c-through");
+      if (ready && live.series.length >= 2) {
+        const sub = live.span < state.window - 5 ? `Collecting history: ${Math.round(live.span / 60 * 10) / 10} of ${state.window / 60} minutes so far (kept in memory, so a restart starts it again).` : "Internet traffic, one reading every " + live.interval + " seconds.";
+        card(thr, state.device ? "Throughput: " + (names.get(state.device) || state.device) : "Throughput", sub, () => ({
+          legend: legend([["k1", "Download"], ["k2", "Upload"]]), chart: lineChart(live.series, state.window),
+          table: makeTable(["Time", "Download", "Upload"], [...live.series].reverse().map((p) => [fmt.clock.format(p.t * 1000), fmt.rate(p.down), fmt.rate(p.up)])) }));
+      } else card(thr, "Throughput", "", () => ({ chart: h("div", { class: "empty", text: "Collecting readings. The chart appears after two." }) }));
+
+      if (ready) {
+        card($("#c-devices"), "Devices right now", "Who moved data in this range. Click one to look at only that device.", () => ({
+          chart: live.devices.length ? rankedRows(live.devices.slice(0, 12), { pick: true, spark: true, title: deviceTitle, meta: (r) => r.conns + " open", tipTitle: who }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
+          table: makeTable(["Device", "Address", "Down", "Up", "Open"], live.devices.map((r) => [r.name || "-", r.ip, fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
+        card($("#c-places"), "Where it went", "By name where a device asked DNS for it. A range tag marks a range you named or a common provider.", () => ({
+          chart: live.places.length ? rankedRows(live.places, { title: (r) => [r.remote, r.kind === "range" ? h("span", { class: "tag", text: "range" }) : null, r.extra ? h("small", { text: r.extra }) : null],
+            meta: (r) => r.ports + (r.who ? " · from " + r.who : ""), tipTitle: (r) => r.remote, tipRows: (r) => [{ label: "Ports", value: r.ports }, { label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
+          table: makeTable(["Place", "Ports", "From", "Down", "Up"], live.places.map((r) => [r.remote, r.ports, r.who, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
+      } else for (const id of ["#c-devices", "#c-places"]) card($(id), id === "#c-devices" ? "Devices right now" : "Where it went", "", () => ({ chart: h("div", { class: "empty", text: "Waiting for the first reading." }) }));
+
+      const none = (t) => h("div", { class: "empty", text: t });
+      if (month) {
+        const scope = state.device ? "For " + (names.get(state.device) || state.device) + "." : "";
+        card($("#c-mdevices"), "Devices this month", "Traffic with the internet since the month began. " + scope, () => ({
+          chart: month.devices.length ? rankedRows(month.devices.slice(0, 12), { pick: true, title: deviceTitle, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: who }) : none("No traffic recorded this month."),
+          table: makeTable(["Device", "Address", "Down", "Up"], month.devices.map((r) => [r.name || "-", r.ip, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
+        card($("#c-kinds"), "Kinds of traffic this month", "What the router recognised the traffic as. " + scope, () => ({
+          chart: month.kinds.length ? rankedRows(month.kinds.slice(0, 12), { title: (r) => r.kind, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: (r) => r.kind }) : none("Nothing recorded."),
+          table: makeTable(["Kind", "Down", "Up", "Connections"], month.kinds.map((r) => [r.kind, fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
+        for (const [id, key, title, sub] of [["#c-wan", "wan", "Internet connection by day", "What crosses the WAN port, which is what the provider sees."],
+                                              ["#c-lan", "lan", "Home network by day", "Everything the router passes on the home side, so it also counts traffic between home networks."]]) {
+          const days = [...month[key]].reverse();
+          card($(id), title, sub, () => days.length ? ({ legend: legend([["k1", "Download"], ["k2", "Upload"]]), chart: dayChart(days),
+            table: makeTable(["Day", "Download", "Upload", "Total"], [...days].reverse().map((r) => [r.date, fmt.bytes(r.down), fmt.bytes(r.up), fmt.bytes(r.down + r.up)])) }) : ({ chart: none("No daily totals yet. The router started counting this port recently.") }));
+        }
+      }
+      tickStatus();
+    }
+    function tickStatus() {
+      const d = state.data; if (!d) return;
+      const age = Date.now() / 1000 - d.now, stale = !!d.notices.length && age > 120;
+      const st = $("#status"); st.className = "status" + (d.notices.length ? " stale" : "");
+      st.lastChild.textContent = (d.notices.length ? "Attention needed" : "Live") + " · updated " + fmt.ago(age);
+      $("#foot").textContent = "Source: the router (nlbwmon, vnstat, open connections) and AdGuard Home's DNS log. Readings every " + ((d.live && d.live.interval) || 20) +
+        " seconds; the history lives in memory and starts again when the pod restarts. Names come from what devices asked DNS for since then.";
+    }
+
+    // ---------- loading ----------
+    let timer = 0, busy = false;
+    async function load(force) {
+      if (busy && !force) return;
+      busy = true;
+      const slow = setTimeout(() => $("#app").classList.add("loading"), 700);  // hold the old picture dimmed, never blank
+      try {
+        const r = await fetch("api?window=" + state.window + "&device=" + encodeURIComponent(state.device), { cache: "no-store" });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json(), sig = JSON.stringify({ ...data, now: 0 }) + state.window + state.device + JSON.stringify(state.tables);
+        state.data = data;
+        if (sig !== state.sig || force) { state.sig = sig; paint(); } else tickStatus();
+      } catch (e) {
+        const st = $("#status"); st.className = "status stale"; st.lastChild.textContent = "Can't reach this page's server (" + e.message + "). Showing the last numbers.";
+      } finally { clearTimeout(slow); $("#app").classList.remove("loading"); busy = false; }
+    }
+    load(true);
+    setInterval(load, 10000);
+    setInterval(tickStatus, 1000);
+    </script>
+    </body>
+    </html>
 ---
 # Names for address ranges, so "where it went" says what an address belongs to. One entry per name, each with
 # one or more ranges (CIDR). The most specific range wins, and these beat the common ones built into the code
