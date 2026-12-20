@@ -72,7 +72,7 @@ data:
       send: [app-sync-failed]
   # The apps that wait for Sync (see argocd/apps/apps.yaml). Keep this list in step with it.
   trigger.on-waiting-for-sync: |
-    - when: app.metadata.name in ['homeass', 'mybibliotheca', 'mybibliotheca-db'] and app.status.sync.status == 'OutOfSync'
+    - when: app.metadata.name in ['homeass', 'influxdb', 'mybibliotheca', 'mybibliotheca-db'] and app.status.sync.status == 'OutOfSync'
       send: [app-waiting-for-sync]
 
   # An upgrade that turned the app Degraded within 30 minutes. The workflow decides whether to revert it.

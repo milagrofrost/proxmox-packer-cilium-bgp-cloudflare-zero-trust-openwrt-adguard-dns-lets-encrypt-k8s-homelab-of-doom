@@ -14,8 +14,10 @@ published:
 - esphome.frostbit.in
 - gatus.frostbit.in
 - gdrive.frostbit.in
+- grafana.frostbit.in
 - homeass.frostbit.in
 - hubble.frostbit.in
+- influxdb.frostbit.in
 - kube.frostbit.in
 - lan.frostbit.in
 - mybibliotheca.frostbit.in

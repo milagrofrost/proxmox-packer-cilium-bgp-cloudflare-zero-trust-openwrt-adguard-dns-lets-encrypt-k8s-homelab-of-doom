@@ -1,0 +1,208 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: influxdb
+  annotations:
+    catalog.frostbit.in/purpose: "Time-series database. Speedtest Tracker writes its results here for Grafana."
+  name: influxdb
+---
+
+
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: influxdb
+  name: cloudflare-api-token-secret
+  namespace: influxdb
+---
+
+
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: influxdb
+    service-type: internal
+  name: service
+  namespace: influxdb
+spec:
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: influxdb
+    port: 8086
+    targetPort: 8086
+  selector:
+    app: influxdb
+  type: LoadBalancer
+---
+
+
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  labels:
+    app: influxdb
+  name: nfs-influxdb
+spec:
+  accessModes:
+  - ReadWriteMany
+  capacity:
+    storage: 2000Gi
+  nfs:
+    path: /nfsshare/apps/influxdb
+    server: 10.10.101.210
+---
+
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app: influxdb
+  name: nfs
+  namespace: influxdb
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Mi
+  volumeName: nfs-influxdb
+---
+
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: influxdb
+  name: deploy
+  namespace: influxdb
+spec:
+  replicas: 1
+  # Stop the old pod first, so two copies never share the same files.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: influxdb
+  template:
+    metadata:
+      labels:
+        app: influxdb
+    spec:
+      containers:
+      - image: docker.io/library/influxdb:2.10.3@sha256:31744e294887be53884d2f1dc4b933d652c6be0517f3334171ca3be2d945b065
+        name: container
+        env:
+        # First start only: creates the admin user, org, bucket and token. Ignored once /var/lib/influxdb2 has data.
+        # The secret "influxdb-init" is created by hand (see the pull request), never committed.
+        - name: DOCKER_INFLUXDB_INIT_MODE
+          value: setup
+        - name: DOCKER_INFLUXDB_INIT_ORG
+          value: homelab
+        - name: DOCKER_INFLUXDB_INIT_BUCKET
+          value: speedtest
+        # 0 keeps data forever.
+        - name: DOCKER_INFLUXDB_INIT_RETENTION
+          value: "0"
+        - name: DOCKER_INFLUXDB_INIT_USERNAME
+          valueFrom:
+            secretKeyRef: {name: influxdb-init, key: username}
+        - name: DOCKER_INFLUXDB_INIT_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: influxdb-init, key: password}
+        - name: DOCKER_INFLUXDB_INIT_ADMIN_TOKEN
+          valueFrom:
+            secretKeyRef: {name: influxdb-init, key: token}
+        ports:
+        - containerPort: 8086
+        volumeMounts:
+        - mountPath: /var/lib/influxdb2
+          name: persist
+          subPath: data
+          readOnly: false
+        - mountPath: /etc/influxdb2
+          name: persist
+          subPath: config
+          readOnly: false
+      volumes:
+      - name: persist
+        persistentVolumeClaim:
+          claimName: nfs
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: influxdb
+  name: gateway
+  namespace: influxdb
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: influxdb.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: influxdb.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-influxdb
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: influxdb
+  name: route
+  namespace: influxdb
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: influxdb
+  rules:
+  - backendRefs:
+    - name: service
+      port: 8086
+    matches: null
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: influxdb
+  name: tunnel
+  namespace: influxdb
+subjects:
+- name: gateway
+  spec:
+    fqdn: influxdb.frostbit.in
+    target: http://cilium-gateway-gateway.influxdb.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
