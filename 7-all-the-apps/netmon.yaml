@@ -573,7 +573,7 @@ data:
 
     def poll_names():
         try:
-            text = run(login(), "/usr/bin/tail", "-c", "200000", "/var/adguardhome/data/querylog.json")
+            text = run(login(), "/usr/bin/tail", "-c", "200000", "/root/adguardhome/data/querylog.json")
             with LOCK:
                 learn_names(text, DNS)
                 LIVE["dns_error"] = None
