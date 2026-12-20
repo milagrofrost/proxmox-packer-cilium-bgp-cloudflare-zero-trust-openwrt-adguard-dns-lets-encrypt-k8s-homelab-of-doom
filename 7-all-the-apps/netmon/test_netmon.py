@@ -8,6 +8,7 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -222,11 +223,89 @@ class Ranges(unittest.TestCase):
         r, _ = self.ranges()
         places = n.live_summary(live, {}, 1020, r)["places"]
         apple_row = next(p for p in places if p["remote"] == "Apple")
-        self.assertTrue(apple_row["named"])
+        self.assertEqual(apple_row["kind"], "range")
         self.assertEqual((apple_row["down"], apple_row["up"]), (1100, 110))
         other = next(p for p in places if p["remote"] == "93.184.216.34")
-        self.assertFalse(other["named"])
+        self.assertEqual(other["kind"], "ip")
         self.assertEqual(other["ports"], "TCP 443")
+
+
+def dns_answer(name_labels, addresses):
+    """A DNS answer in wire form, base64, the way AdGuard Home stores it: one question, then A records that point
+    back at the question's name."""
+    import base64
+    import ipaddress
+    import struct
+    name = b"".join(bytes([len(x)]) + x.encode() for x in name_labels) + b"\0"
+    out = struct.pack(">HHHHHH", 1, 0x8180, 1, len(addresses), 0, 0) + name + struct.pack(">HH", 1, 1)
+    for address in addresses:
+        out += b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + ipaddress.IPv4Address(address).packed
+    return base64.b64encode(out).decode()
+
+
+def log_line(host, addresses, client="10.10.101.66"):
+    import json
+    return json.dumps({"T": "2026-12-20T00:00:00Z", "QH": host + ".", "QT": "A", "IP": client,
+                       "Answer": dns_answer(host.split("."), addresses)})
+
+
+class DnsNames(unittest.TestCase):
+    def test_reads_addresses_out_of_an_answer(self):
+        self.assertEqual(n.dns_addresses(dns_answer(["a", "example", "com"], ["93.184.216.34", "93.184.216.35"])),
+                         ["93.184.216.34", "93.184.216.35"])
+
+    def test_junk_gives_no_addresses(self):
+        for junk in ("", "!!!", "AAAA", None):
+            self.assertEqual(n.dns_addresses(junk), [])
+
+    def test_learns_names_and_skips_a_cut_off_first_line(self):
+        known = {}
+        text = '"half a line","Answer":"x"}\n' + log_line("chatgpt.com", ["104.18.32.47"]) + "\n" + log_line("api.telegram.org", ["149.154.166.110"]) + "\n"
+        n.learn_names(text, known)
+        self.assertEqual(known, {"104.18.32.47": "chatgpt.com", "149.154.166.110": "api.telegram.org"})
+
+    def test_newest_answer_wins(self):
+        known = {}
+        n.learn_names(log_line("old.example.com", ["1.2.3.4"]) + "\n" + log_line("new.example.com", ["1.2.3.4"]), known)
+        self.assertEqual(known["1.2.3.4"], "new.example.com")
+
+    def test_old_pairs_are_forgotten_past_the_limit(self):
+        known = {}
+        with mock.patch.object(n, "DNS_KEEP", 2):
+            n.learn_names("\n".join(log_line(f"h{i}.example.com", [f"1.2.3.{i}"]) for i in range(1, 5)), known)
+        self.assertEqual(list(known.values()), ["h3.example.com", "h4.example.com"])
+
+
+class Naming(unittest.TestCase):
+    def places(self, ranges_text, dns, remotes):
+        live = {}
+        def table(k):
+            return "\n".join(
+                f"ipv4     2 tcp      6 300 ESTABLISHED src=10.10.101.66 dst={ip} sport={5000 + i} dport=443 packets=5 bytes={100 * k} "
+                f"src={ip} dst=74.1.2.3 sport=443 dport={5000 + i} packets=5 bytes={1000 * k} [ASSURED] mark=0 zone=0 use=2"
+                for i, ip in enumerate(remotes))
+        n.step_live(live, n.parse_conntrack(table(1)), 1000)
+        n.step_live(live, n.parse_conntrack(table(2)), 1020)
+        path = pathlib.Path(tempfile.mkdtemp()) / "r.json"
+        path.write_text(ranges_text, encoding="utf-8")
+        ranges, _ = n.load_ranges(str(path))
+        return n.live_summary(live, {}, 1020, ranges, dns)["places"]
+
+    def test_addresses_with_one_name_become_one_row(self):
+        dns = {"93.184.216.34": "cdn.example.com", "93.184.216.35": "cdn.example.com"}
+        rows = self.places("{}", dns, ["93.184.216.34", "93.184.216.35"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["remote"], rows[0]["kind"], rows[0]["extra"]), ("cdn.example.com", "dns", "93.184.216.34 +1"))
+        self.assertEqual(rows[0]["down"], 2000)
+
+    def test_a_name_beats_a_built_in_range_but_not_your_own(self):
+        dns = {"17.253.119.202": "gsp-ssl.ls.apple.com"}
+        self.assertEqual(self.places("{}", dns, ["17.253.119.202"])[0]["remote"], "gsp-ssl.ls.apple.com")
+        self.assertEqual(self.places('{"My Apple": ["17.253.0.0/16"]}', dns, ["17.253.119.202"])[0]["remote"], "My Apple")
+
+    def test_built_in_range_and_bare_address_when_there_is_no_name(self):
+        self.assertEqual(self.places("{}", {}, ["17.253.119.202"])[0]["remote"], "Apple")
+        self.assertEqual(self.places("{}", {}, ["93.184.216.34"])[0]["remote"], "93.184.216.34")
 
 
 if __name__ == "__main__":
