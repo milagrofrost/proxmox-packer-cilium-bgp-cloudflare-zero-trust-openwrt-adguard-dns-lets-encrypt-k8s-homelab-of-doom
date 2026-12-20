@@ -35,6 +35,11 @@
 #   kubectl -n netmon create configmap devices --from-file=devices.json=./devices.json   (use `kubectl create ... -o yaml | kubectl apply -f -` to update)
 #   {"10.10.101.168": {"name": "Alex's iPad", "note": "kids' room"}, "aa:bb:cc:dd:ee:ff": "Garage door opener"}
 #
+# History: every five minutes the totals per device, app and place are appended to a file for the day in /data (the NFS
+# share, /nfsshare/apps/netmon, owned by uid 1000), and files older than RETAIN_DAYS (90) are removed. The page can then
+# show any range up to that long, quick ones or from/to dates. Plain appended lines, not a database file, because a
+# database on NFS has been corrupted before. Without the volume the page still works but only remembers the last hour.
+#
 # Secret, created by hand after the apply and never committed. Without it the page shows "Can't read the router".
 #   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
 #   kubectl -n netmon rollout restart deploy/deploy
@@ -79,6 +84,7 @@ data:
     import ipaddress
     import re
     import json
+    import signal
     import os
     import ssl
     import struct
@@ -101,8 +107,14 @@ data:
     LABELS_FILE = os.environ.get("LABELS_FILE", "/devices/devices.json")  # your own names and notes for devices
     FACTS_EVERY = int(os.environ.get("FACTS_EVERY", "60"))  # how often what devices announce is read from the router
     WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the page's "right now" covers until you pick another
-    WINDOWS = (300, 900, 3600)  # the time ranges the page offers
-    HISTORY = max(WINDOWS)  # seconds of readings kept in memory (a restart starts again)
+    WINDOWS = (300, 900, 3600, 21600, 86400, 604800, 2592000)  # the quick ranges the page offers
+    DATA_DIR = os.environ.get("DATA_DIR", "/data")  # where history is kept (NFS); without it only the last hour is remembered
+    RETAIN_DAYS = int(os.environ.get("RETAIN_DAYS", "90"))  # how many days of history to keep
+    BUCKET = 300  # seconds per stored total
+    RAW_DAYS = 2  # ranges up to this long are read at BUCKET detail, longer ones from hourly totals
+    STORE_DEST = 15  # places kept per stored bucket
+    POINTS = 240  # most points a chart is given; a longer range is summed into fewer
+    HISTORY = 3600  # seconds of 20-second readings kept in memory; older ones are read back from the stored totals
     DEST_KEEP = 60  # per reading, how many places are remembered; the rest still count in each device's total
     PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page.html")
     PORT = int(os.environ.get("PORT", "8080"))
@@ -339,39 +351,313 @@ data:
             samples.popleft()
 
 
-    def live_summary(live, hosts, now, ranges=(), dns=None, window=WINDOW, device=None, abouts=None):
-        """The last `window` seconds: a rate for every reading (for the chart), each device with a small trend, and the
-        places the traffic went. With `device` set (an address), the chart, totals and places are only that device's."""
+    # ---------- history: five-minute totals kept on disk ----------
+    def add_into(into, key, down, up):
+        row = into.setdefault(key, [0, 0])
+        row[0] += down
+        row[1] += up
+
+
+    def merge_records(records, t, width):
+        """One record that adds up several: bytes summed, the busiest places kept."""
+        out = {"t": t, "t1": 0, "dt": 0, "w": width, "ip": {}, "apps": {}, "dest": {}, "names": {}}
+        for r in records:
+            out["t1"] = max(out["t1"], r.get("t1", r["t"]))
+            out["dt"] += r.get("dt", 0)
+            for ip, (down, up) in r.get("ip", {}).items():
+                add_into(out["ip"], ip, down, up)
+            for key, (down, up, how) in r.get("apps", {}).items():
+                row = out["apps"].setdefault(key, [0, 0, how])
+                row[0] += down
+                row[1] += up
+            for key, (down, up, who) in r.get("dest", {}).items():
+                row = out["dest"].setdefault(key, [0, 0, {}])
+                row[0] += down
+                row[1] += up
+                for ip, (w_down, w_up) in who.items():
+                    add_into(row[2], ip, w_down, w_up)
+            out["names"].update(r.get("names", {}))
+        return out
+
+
+    def top_dest(dest, keep):
+        return dict(sorted(dest.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:keep])
+
+
+    class Store:
+        """Five-minute totals per device, app and place, one JSON line per bucket in a file per day (UTC). Plain
+        appended lines rather than a database: a database file on NFS has been corrupted before. A day's lines can be read
+        while the next one is being written. If the folder isn't there, the page still works but only keeps the last hour."""
+
+        def __init__(self, directory=DATA_DIR, retain_days=RETAIN_DAYS, now=time.time):
+            self.dir, self.retain, self.now = directory, retain_days, now
+            self.cur, self.error, self.namer = None, None, lambda remote: None
+            self.cache = {}  # past day -> (size, hourly records): a finished day never changes
+            self.raw = {}  # recent day -> (size, records), so the page asking every few seconds does not parse the file each time
+            self.first = None
+            self.enabled = bool(directory) and os.path.isdir(directory)
+            if not self.enabled:
+                self.error = f"{directory} is not there"
+            self.pruned_on = None
+
+        # -- writing
+        def slot(self, t):
+            bucket = int(t // BUCKET) * BUCKET
+            if self.cur is not None and bucket > self.cur["t"]:
+                self.flush()
+            if self.cur is None:
+                self.cur = {"t": bucket, "t1": t, "dt": 0, "w": BUCKET, "ip": {}, "apps": {}, "dest": {}, "names": {}}
+            self.cur["t1"] = max(self.cur["t1"], t)
+            return self.cur
+
+        def add_live(self, sample):
+            cur = self.slot(sample["t"])
+            cur["dt"] += sample["dt"]
+            for ip, v in sample["ip"].items():
+                add_into(cur["ip"], ip, v["down"], v["up"])
+            for key, v in sample["dest"].items():
+                row = cur["dest"].setdefault(key, [0, 0, {}])
+                row[0] += v["down"]
+                row[1] += v["up"]
+                for ip, (down, up) in v["who"].items():
+                    add_into(row[2], ip, down, up)
+
+        def add_apps(self, sample):
+            cur = self.slot(sample["t"])
+            for key, (down, up, how) in sample["apps"].items():
+                row = cur["apps"].setdefault(key, [0, 0, how])
+                row[0] += down
+                row[1] += up
+
+        def finished(self):
+            """The open bucket as it would be written, or None if nothing happened in it."""
+            c = self.cur
+            if not c or not (c["ip"] or c["apps"]):
+                return None
+            dest = top_dest(c["dest"], STORE_DEST)
+            names = {}
+            for key in dest:
+                remote = key.split("|")[0]
+                known = self.namer(remote)
+                if known:
+                    names[remote] = known
+            return {**c, "dest": dest, "names": names}
+
+        def flush(self):
+            record, self.cur = self.finished(), None
+            if record is None or not self.enabled:
+                return
+            day = time.strftime("%Y-%m-%d", time.gmtime(record["t"]))
+            try:
+                with open(os.path.join(self.dir, day + ".jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, separators=(",", ":")) + "\n")
+                self.error = None
+                self.prune()
+            except OSError as error:
+                self.error = str(error)[:200]
+                print("history not saved:", error, flush=True)
+
+        def prune(self):
+            today = time.strftime("%Y-%m-%d", time.gmtime(self.now()))
+            if self.pruned_on == today:
+                return
+            self.pruned_on = today
+            oldest = time.strftime("%Y-%m-%d", time.gmtime(self.now() - self.retain * 86400))
+            for name in os.listdir(self.dir):
+                if name.endswith(".jsonl") and name[:-6] < oldest:
+                    try:
+                        os.remove(os.path.join(self.dir, name))
+                    except OSError:
+                        pass
+            self.cache = {d: v for d, v in self.cache.items() if d >= oldest}
+            self.first = None
+
+        # -- reading
+        def days(self):
+            if not self.enabled:
+                return []
+            try:
+                return sorted(n[:-6] for n in os.listdir(self.dir) if n.endswith(".jsonl") and len(n) == 16)
+            except OSError:
+                return []
+
+        def read_day(self, day):
+            """The lines of one day, a bucket each; a half-written last line is skipped."""
+            path = os.path.join(self.dir, day + ".jsonl")
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                return []
+            if day in self.raw and self.raw[day][0] == size:
+                return self.raw[day][1]
+            out = []
+            try:
+                with open(path, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            out.append(json.loads(line))
+                        except ValueError:
+                            pass
+            except OSError:
+                pass
+            by_t = {}
+            for r in out:  # a restart in the middle of a bucket wrote it twice
+                by_t.setdefault(r["t"], []).append(r)
+            merged = [merge_records(v, t, BUCKET) if len(v) > 1 else v[0] for t, v in sorted(by_t.items())]
+            self.raw[day] = (size, merged)
+            for old in sorted(self.raw)[:-3]:  # only the newest few days stay in memory
+                del self.raw[old]
+            return merged
+
+        def hourly(self, day):
+            today = time.strftime("%Y-%m-%d", time.gmtime(self.now()))
+            path = os.path.join(self.dir, day + ".jsonl")
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                return []
+            if day != today and day in self.cache and self.cache[day][0] == size:
+                return self.cache[day][1]
+            hours = {}
+            for r in self.read_day(day):
+                hours.setdefault(int(r["t"] // 3600) * 3600, []).append(r)
+            out = [{**merge_records(v, t, 3600), "dest": top_dest(merge_records(v, t, 3600)["dest"], STORE_DEST * 3)}
+                   for t, v in sorted(hours.items())]
+            if day != today:
+                self.cache[day] = (size, out)
+            return out
+
+        def records(self, start, end):
+            """Stored totals overlapping [start, end], oldest first, with the open bucket at the end. A long range is
+            read from hourly totals so a 90-day query does not parse 90 days of lines."""
+            found = []
+            if self.enabled:
+                first, last = int(start // 86400), int(end // 86400)
+                for n in range(first, last + 1):
+                    day = time.strftime("%Y-%m-%d", time.gmtime(n * 86400))
+                    found += self.read_day(day) if end - start <= RAW_DAYS * 86400 else self.hourly(day)
+            partial = self.finished()
+            if partial:
+                found.append(partial)
+            return [r for r in found if r["t"] + r.get("w", BUCKET) > start and r["t"] <= end]
+
+        def since(self):
+            """When the history starts: the first stored bucket, else the open one."""
+            if self.first is None:
+                for day in self.days():
+                    for r in self.read_day(day)[:1]:
+                        self.first = r["t"]
+                    break
+            return self.first if self.first is not None else (self.cur["t"] if self.cur else None)
+
+
+    def record_samples(r):
+        """A stored record as the two kinds of sample the summaries read."""
+        t = r["t"] + r.get("w", BUCKET) / 2
+        dt = max(1, r.get("dt") or r.get("w", BUCKET))
+        sample = {"t": t, "dt": dt, "ip": {ip: {"down": v[0], "up": v[1]} for ip, v in r.get("ip", {}).items()},
+                  "dest": {k: {"down": v[0], "up": v[1], "who": v[2]} for k, v in r.get("dest", {}).items()}}
+        return sample, {"t": t, "dt": dt, "apps": r.get("apps", {})}
+
+
+    def gather(live, store, start, end):
+        """The readings for [start, end]. Up to an hour long, and with this run's own readings, the 20-second ones are used;
+        stored totals fill in what is older than this run. Anything longer comes from the stored totals."""
+        records = store.records(start, end) if store else []
+        use_live = end - start <= HISTORY and live.get("ready")
+        samples, app_samples, names = [], [], {}
+        if use_live:
+            samples = [s for s in live["samples"] if start <= s["t"] <= end]
+            app_samples = [s for s in live.get("app_samples", ()) if start <= s["t"] <= end]
+            records = [r for r in records if r.get("t1", r["t"]) <= live.get("since", 0)]
+        for r in records:
+            sample, apps = record_samples(r)
+            if start <= sample["t"] <= end or not use_live:
+                samples.append(sample)
+                app_samples.append(apps)
+            names.update(r.get("names", {}))
+        return sorted(samples, key=lambda s: s["t"]), sorted(app_samples, key=lambda s: s["t"]), names
+
+
+    def squeeze(points, start, end, limit=POINTS):
+        """At most `limit` chart points: neighbours are added together, rates are worked out from the sums."""
+        if len(points) > limit:
+            step = (end - start) / limit
+            groups = {}
+            for p in points:
+                g = groups.setdefault(int((p["t"] - start) // step), {"t": 0, "n": 0, "dt": 0, "down": 0, "up": 0})
+                g["t"] += p["t"]
+                g["n"] += 1
+                g["dt"] += p["dt"]
+                g["down"] += p["down"]
+                g["up"] += p["up"]
+            points = [{**g, "t": g["t"] / g["n"]} for _, g in sorted(groups.items())]
+        return [{"t": round(p["t"]), "down": round(p["down"] * 8 / p["dt"]), "up": round(p["up"] * 8 / p["dt"])} for p in points]
+
+
+    def live_summary(live, hosts, now, ranges=(), dns=None, window=WINDOW, device=None, abouts=None,
+                     start=None, end=None, app=None, store=None):
+        """One time range ([start, end], by default the last `window` seconds up to now): a rate over time, each device with a
+        small trend, the apps and the places the traffic went. With `device` (an address) or `app` (a name) set, the chart,
+        totals and lists are only that device's or that app's."""
         if not live.get("ready"):
             return {"ready": False, "error": live.get("error")}
-        samples = [s for s in live["samples"] if now - s["t"] <= window]
-        devices, dests, series = {}, {}, []
+        end = now if end is None else end
+        start = end - window if start is None else start
+        window = end - start
+        samples, app_samples, stored = gather(live, store, start, end)
+        seen = {**stored, **(live.get("netify_names") or {})}
+        devices, dests, points = {}, {}, []
         total = {"down": 0, "up": 0}
+        if app is None:
+            for s in samples:
+                down = up = 0
+                for ip, v in s["ip"].items():
+                    d = devices.setdefault(ip, {"down": 0, "up": 0})
+                    d["down"] += v["down"]
+                    d["up"] += v["up"]
+                    if device in (None, ip):
+                        down += v["down"]
+                        up += v["up"]
+                points.append({"t": s["t"], "dt": s["dt"], "down": down, "up": up})
+        else:
+            for s in app_samples:
+                down = up = 0
+                for key, (a_down, a_up, _how) in s["apps"].items():
+                    ip, label = key.split("|", 1)
+                    if label != app:
+                        continue
+                    d = devices.setdefault(ip, {"down": 0, "up": 0})
+                    d["down"] += a_down
+                    d["up"] += a_up
+                    if device in (None, ip):
+                        down += a_down
+                        up += a_up
+                points.append({"t": s["t"], "dt": s["dt"], "down": down, "up": up})
+        for p in points:
+            total["down"] += p["down"]
+            total["up"] += p["up"]
         for s in samples:
-            down = up = 0
-            for ip, v in s["ip"].items():
-                d = devices.setdefault(ip, {"down": 0, "up": 0})
-                d["down"] += v["down"]
-                d["up"] += v["up"]
-                if device in (None, ip):
-                    down += v["down"]
-                    up += v["up"]
-            total["down"] += down
-            total["up"] += up
-            series.append({"t": round(s["t"]), "down": round(down * 8 / s["dt"]), "up": round(up * 8 / s["dt"])})
             for key, v in s["dest"].items():
+                if app is not None and (seen.get(key.split("|")[0]) or [None, None])[1] != app:
+                    continue
                 for ip, (d_down, d_up) in v["who"].items():
                     if device in (None, ip):
                         w = dests.setdefault(key, {}).setdefault(ip, [0, 0])
                         w[0] += d_down
                         w[1] += d_up
-        trend = {ip: [sum(s["ip"].get(ip, {"down": 0, "up": 0}).values()) * 8 / s["dt"] for s in samples] for ip in devices}
-        rows = [{"ip": ip, "name": hosts.get(ip, ""), "about": (abouts or {}).get(ip, ""), "conns": live["conns"].get(ip, 0), "spark": spark(trend[ip]), **v}
-                for ip, v in devices.items()]
+        covered = sum(p["dt"] for p in points)
+        series = squeeze(points, start, end)
+        historic = end < now - 120  # a past range has no connections open "now"
+        if app is None:
+            trend = {ip: spark([sum(s["ip"].get(ip, {"down": 0, "up": 0}).values()) * 8 / s["dt"] for s in samples]) for ip in devices}
+        else:
+            trend = {ip: spark([sum(v[0] + v[1] for k, v in s["apps"].items() if k == f"{ip}|{app}") * 8 / s["dt"] for s in app_samples]) for ip in devices}
+        rows = [{"ip": ip, "name": hosts.get(ip, ""), "about": (abouts or {}).get(ip, ""), "conns": None if historic else live["conns"].get(ip, 0),
+                 "spark": trend.get(ip, []), **v} for ip, v in devices.items()]
         # What an address is called, best first: a range you named, the name a device asked DNS for, a built-in range.
         # Addresses with the same name join one row, whatever their port; any other stays one row per address and port.
         # Netify reads the name out of the connection itself (the TLS server name), which beats a guess from DNS answers.
-        seen = live.get("netify_names") or {}
         dns = {**(dns or {}), **{address: n[0] for address, n in seen.items()}}
         grouped = {}
         for key, by_who in dests.items():
@@ -405,9 +691,7 @@ data:
                            "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""), "down": g["down"], "up": g["up"]})
         by_size = lambda x: -(x["down"] + x["up"])
         apps = {}
-        for s in live.get("app_samples", ()):
-            if now - s["t"] > window:
-                continue
+        for s in app_samples:
             for key, (a_down, a_up, how) in s["apps"].items():
                 ip, label = key.split("|", 1)
                 if device not in (None, ip):
@@ -424,11 +708,13 @@ data:
             app_rows.append({**a, "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else "")})
         recent = series[-3:] or [{"down": 0, "up": 0}]
         return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []),
-                "dns_error": live.get("dns_error"), "dns_known": len(dns), "window": window, "device": device,
-                "span": max(1, min(window, now - live["since"])), "interval": LIVE_EVERY, "series": series,
+                "dns_error": live.get("dns_error"), "dns_known": len(dns), "window": window, "device": device, "app": app,
+                "start": round(start), "end": round(end), "covered": round(covered), "span": max(1, round(covered)),
+                "interval": LIVE_EVERY, "series": series,
                 "rate": {k: round(sum(r[k] for r in recent) / len(recent)) for k in ("down", "up")},
+                "average": {"down": round(total["down"] * 8 / max(1, covered)), "up": round(total["up"] * 8 / max(1, covered))},
                 "peak": {k: max([r[k] for r in series] or [0]) for k in ("down", "up")},
-                "total": total, "open": live["conns"].get(device, 0) if device else sum(live["conns"].values()),
+                "total": total, "open": None if historic else live["conns"].get(device, 0) if device else sum(live["conns"].values()),
                 "devices": sorted(rows, key=by_size)[:20], "places": sorted(places, key=by_size)[:15],
                 "apps": app_rows, "apps_ready": live.get("apps_at") is not None,
                 "apps_error": live.get("netify_error"), "facts_error": live.get("facts_error"),
@@ -658,7 +944,7 @@ data:
         return f"{seconds / 3600:.1f} hours ago"
 
 
-    def notices(state, live, now):
+    def notices(state, live, now, history=None):
         """Things the reader should know before trusting the numbers, as plain sentences."""
         out = []
         if state.get("error"):
@@ -672,6 +958,8 @@ data:
             out.append(f"Can't read the connection table, so Right now may be stale: {live['error']}")
         if live.get("apps_error"):
             out.append(f"Can't read the app names from the router (netifyd and its tally): {live['apps_error']}")
+        if history and history.get("error"):
+            out.append(f"History isn't being saved, so only the last hour can be shown after a restart: {history['error']}")
         if live.get("facts_error"):
             out.append(f"Can't read what devices announce about themselves (the router's device listener), so devices show without descriptions: {live['facts_error']}")
         out += [f"Ignored in your device labels: {problem}" for problem in live.get("label_problems", [])]
@@ -681,7 +969,7 @@ data:
         return out
 
 
-    def snapshot(state, live, now, device=None, info=None):
+    def snapshot(state, live, now, device=None, info=None, history=None):
         """Everything the page draws, as one JSON-able answer. With `device`, the month's kinds and totals are that
         device's; the daily totals from vnstat are for the whole network either way."""
         data, month = state.get("data"), None
@@ -701,7 +989,8 @@ data:
             month = {"devices": devices, "kinds": kinds[:15], "wan": data["wan"][:14], "lan": data["lan"][:14],
                      "total": {"down": sum(d["down"] for d in mine), "up": sum(d["up"] for d in mine)}}
         return {"now": round(now), "updated": round(state["at"]) if state.get("at") else None,
-                "notices": notices(state, live, now), "windows": list(WINDOWS), "month": month, "live": live}
+                "notices": notices(state, live, now, history), "windows": list(WINDOWS), "month": month, "live": live,
+                "history": history or {"enabled": False, "error": None, "since": None, "retain_days": RETAIN_DAYS}}
 
 
     STATE = {}
@@ -723,6 +1012,19 @@ data:
     RANGES = []
     DNS = {}
     LABELS = {}
+    STORE = Store()
+
+
+    def name_for(remote):
+        """What the history should remember about an address: [name, app, how], from netifyd or the DNS log."""
+        seen = (LIVE.get("netify_names") or {}).get(remote)
+        if seen:
+            return list(seen[:3]) + [None] * (3 - len(seen[:3]))
+        name = DNS.get(remote)
+        return [name, None, "dns"] if name else None
+
+
+    STORE.namer = name_for
 
 
     def poll_live():
@@ -741,7 +1043,10 @@ data:
             text = run(login(), "/bin/cat", "/proc/net/nf_conntrack")
             flows = parse_conntrack(text)
             with LOCK:
+                last = LIVE["samples"][-1] if LIVE.get("samples") else None
                 step_live(LIVE, flows, time.time())
+                if LIVE["samples"] and LIVE["samples"][-1] is not last:
+                    STORE.add_live(LIVE["samples"][-1])
                 LIVE["error"] = None
         except Exception as error:
             with LOCK:
@@ -755,7 +1060,10 @@ data:
             if not isinstance(doc.get("apps"), dict):
                 raise ValueError("the tally has no apps")
             with LOCK:
+                last = LIVE["app_samples"][-1] if LIVE.get("app_samples") else None
                 step_apps(LIVE, doc, time.time())
+                if LIVE["app_samples"] and LIVE["app_samples"][-1] is not last:
+                    STORE.add_apps(LIVE["app_samples"][-1])
         except Exception as error:
             with LOCK:
                 LIVE["netify_error"] = str(error)[:200]
@@ -812,6 +1120,24 @@ data:
             time.sleep(LIVE_EVERY)
 
 
+    def parse_range(query, now):
+        """(start, end) from ?from=&to= (seconds since 1970), else ?window= (the last N seconds), else the default. A
+        nonsense or too long range falls back to the default rather than an error."""
+        default = (now - WINDOW, now)
+        try:
+            if "from" in query or "to" in query:
+                start, end = float(query["from"][0]), float(query["to"][0])
+                if end > now + 60:
+                    end = now
+                if not (0 < end - start <= RETAIN_DAYS * 86400) or start < now - (RETAIN_DAYS + 1) * 86400:
+                    return default
+                return start, end
+            window = int(query.get("window", [WINDOW])[0])
+        except (KeyError, ValueError):
+            return default
+        return (now - window, now) if 0 < window <= RETAIN_DAYS * 86400 else default
+
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urllib.parse.urlparse(self.path)
@@ -819,21 +1145,21 @@ data:
             if url.path == "/health":
                 kind, body = "text/plain", b"ok"
             elif url.path == "/api":
-                try:
-                    window = int(query.get("window", [WINDOW])[0])
-                except ValueError:
-                    window = WINDOW
+                now = time.time()
+                start, end = parse_range(query, now)
                 try:
                     device = str(ipaddress.ip_address(query.get("device", [""])[0]))
                 except ValueError:
                     device = None
+                app = (query.get("app", [""])[0].strip()[:80]) or None
                 with LOCK:
-                    state, now = dict(STATE), time.time()
+                    state = dict(STATE)
                     info = describe_devices(state.get("data"), LIVE.get("facts", {}), LABELS)
                     live = live_summary(LIVE, {ip: i["name"] for ip, i in info.items() if i["name"]}, now, RANGES, DNS,
-                                        window if window in WINDOWS else WINDOW, device,
-                                        {ip: i["about"] for ip, i in info.items() if i["about"]})
-                kind, body = "application/json", json.dumps(snapshot(state, live, now, device, info)).encode()
+                                        device=device, abouts={ip: i["about"] for ip, i in info.items() if i["about"]},
+                                        start=start, end=end, app=app, store=STORE)
+                    history = {"enabled": STORE.enabled, "error": STORE.error, "since": STORE.since(), "retain_days": RETAIN_DAYS}
+                kind, body = "application/json", json.dumps(snapshot(state, live, now, device, info, history)).encode()
             elif url.path == "/":
                 try:  # read each time, so a changed page shows without a restart
                     with open(PAGE, "rb") as f:
@@ -861,10 +1187,20 @@ data:
         while True:
             time.sleep(30)
             if os.stat(__file__).st_mtime != started:
+                with LOCK:
+                    STORE.flush()
                 os.execv(sys.executable, [sys.executable, __file__])
 
 
+    def stop(*_):
+        """The pod is being stopped: write the open five minutes first."""
+        with LOCK:
+            STORE.flush()
+        os._exit(0)
+
+
     if __name__ == "__main__":
+        signal.signal(signal.SIGTERM, stop)
         threading.Thread(target=reload_on_change, daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
         threading.Thread(target=live_loop, daemon=True).start()
@@ -1065,6 +1401,7 @@ data:
     }
     function put(el, ...kids) { el.replaceChildren(...kids.flat(2).filter((k) => k != null && k !== false)); }
     const fmt = {
+      span: (s) => (s < 3600 ? s / 60 + " min" : s < 86400 ? s / 3600 + (s === 3600 ? " hour" : " hours") : s / 86400 + (s === 86400 ? " day" : " days")),
       bytes(n) {
         if (n < 1000) return Math.round(n) + " B";
         const u = ["KB", "MB", "GB", "TB"]; let i = -1;
@@ -1276,7 +1613,7 @@ data:
         h("option", { value: "", text: "All devices" }),
         [...names].sort((a, b) => (a[1] || a[0]).localeCompare(b[1] || b[0])).map(([ip, n]) => h("option", { value: ip, text: n ? `${n} (${ip})` : ip, selected: ip === state.device })));
       put($("#filters"),
-        h("div", { class: "seg", role: "group", "aria-label": "Time range" }, d.windows.map((w) => h("button", { type: "button", "aria-pressed": state.window === w, onclick: () => setWindow(w), text: w < 3600 ? w / 60 + " min" : "1 hour" }))),
+        h("div", { class: "seg", role: "group", "aria-label": "Time range" }, d.windows.filter((w) => w <= 3600).map((w) => h("button", { type: "button", "aria-pressed": state.window === w, onclick: () => setWindow(w), text: fmt.span(w) }))),
         sel, state.device ? h("button", { class: "btn", type: "button", onclick: () => pick(""), text: "Clear device" }) : null,
         h("span", { class: "chip", text: "Range and device apply to everything below except the daily totals." }));
 
@@ -1382,6 +1719,30 @@ data:
     {}
 ---
 apiVersion: v1
+kind: PersistentVolume
+metadata:
+  labels: {app: netmon}
+  name: nfs-netmon
+spec:
+  accessModes: [ReadWriteMany]
+  capacity: {storage: 2000Gi}
+  nfs:
+    path: /nfsshare/apps/netmon
+    server: 10.10.101.210
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels: {app: netmon}
+  name: nfs
+  namespace: netmon
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests: {storage: 1Mi}
+  volumeName: nfs-netmon
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: service
@@ -1403,6 +1764,8 @@ metadata:
   labels: {app: netmon}
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels: {app: netmon}
   template:
@@ -1430,15 +1793,17 @@ spec:
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
         resources:
           requests: {cpu: 5m, memory: 32Mi}
-          limits: {memory: 96Mi}
+          limits: {memory: 256Mi}
         volumeMounts:
         - {name: code, mountPath: /code, readOnly: true}
         - {name: ranges, mountPath: /ranges, readOnly: true}
         - {name: devices, mountPath: /devices, readOnly: true}
+        - {name: data, mountPath: /data}
       volumes:
       - {name: code, configMap: {name: code}}
       - {name: ranges, configMap: {name: ranges}}
       - {name: devices, configMap: {name: devices, optional: true}}
+      - {name: data, persistentVolumeClaim: {claimName: nfs}}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
