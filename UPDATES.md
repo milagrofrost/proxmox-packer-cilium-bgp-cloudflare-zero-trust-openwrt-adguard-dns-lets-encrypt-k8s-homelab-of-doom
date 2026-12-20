@@ -48,6 +48,7 @@ To try it on an existing pull request, run the workflow by hand with the pull re
 | App | Why | Before pressing Sync |
 |---|---|---|
 | `homeass` | A new version can change its database | Back up |
+| `influxdb` | An upgrade can change how it stores the speed test history | Back up |
 | `mybibliotheca`, `mybibliotheca-db` | The same | Back up |
 
 Every other app in `7-all-the-apps` applies on merge. Most restart, with a short outage.

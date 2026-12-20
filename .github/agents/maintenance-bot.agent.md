@@ -36,7 +36,7 @@ Whether or not it looks like the fix:
 - `argocd/` (including `argocd/apps/apps.yaml` and its manual-sync list), `proxmox-host/`, `pi/`, `ansible/`,
   `semaphore/`, `k8s-m1/`, `homelab-report/`
 - `7-all-the-apps/gateways-with-https-backends/` (applied by hand with `helm upgrade`)
-- Any app in `stateful_apps` (today: `homeass`, `icloudpd`, `minecraft-hub`, `mosquito`, `mybibliotheca`,
+- Any app in `stateful_apps` (today: `homeass`, `icloudpd`, `influxdb`, `minecraft-hub`, `mosquito`, `mybibliotheca`,
   `mybibliotheca-db`). Their upgrades are **ask-first** and the owner presses Sync after a backup.
 - Any file you would have to read a secret from. You never read, print, create or rotate a token, key or
   password, and you never put one in a file, comment or log.
