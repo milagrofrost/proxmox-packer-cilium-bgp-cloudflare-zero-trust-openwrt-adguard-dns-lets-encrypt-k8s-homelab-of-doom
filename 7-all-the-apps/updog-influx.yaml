@@ -1,0 +1,120 @@
+# Copies Updog's outage list (from the router) into InfluxDB every 5 minutes, so Grafana can
+# show outages next to the speed graphs.
+#
+# Updog runs on the router. It publishes http://10.10.101.1/logs/outages.json (start, end, section, cause).
+# One point per outage, written at the outage's start time with no tags, so a later run overwrites
+# the same point when an open outage ends or its cause changes. Nothing is ever duplicated.
+#
+# Needs one secret, created by hand and never committed. It is a write-only token for the speedtest bucket:
+#   TOKEN=$(kubectl -n influxdb exec deploy/deploy -- sh -c 'influx auth create --org homelab --description updog-influx --write-bucket "$(influx bucket list --org homelab --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --name speedtest --hide-headers | cut -f1)" --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --json' | python -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+#   kubectl -n updog-influx create secret generic influx-write --from-literal=token="$TOKEN"
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: updog-influx
+  annotations:
+    catalog.frostbit.in/purpose: "Copies Updog's outage list from the router into InfluxDB for the Grafana dashboard."
+  name: updog-influx
+---
+
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: updog-influx
+  name: script
+  namespace: updog-influx
+data:
+  sync.py: |
+    import json, os, sys, urllib.request
+    from datetime import datetime, timezone
+
+    SOURCE = os.environ.get("OUTAGES_URL", "http://10.10.101.1/logs/outages.json")
+    INFLUX = os.environ.get("INFLUX_URL", "http://service.influxdb.svc.cluster.local:8086")
+    ORG, BUCKET = "homelab", "speedtest"
+    TOKEN = os.environ["INFLUX_TOKEN"]
+
+
+    def epoch(text):
+        return int(datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+
+
+    def quote(text):
+        return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+    with urllib.request.urlopen(SOURCE, timeout=15) as response:
+        data = json.load(response)
+
+    now = int(datetime.now(timezone.utc).timestamp())
+    lines = []
+    for outage in data["outages"]:
+        start = epoch(outage["start"])
+        end = epoch(outage["end"]) if outage.get("end") else None
+        lines.append("outage section=%s,cause=%s,open=%s,end=%di,duration_s=%di %d" % (
+            quote(outage["section"]), quote(outage["cause"]), "false" if end else "true",
+            end or now, (end or now) - start, start))
+
+    if not lines:
+        print("no outages listed, nothing to write")
+        sys.exit(0)
+
+    request = urllib.request.Request(
+        "%s/api/v2/write?org=%s&bucket=%s&precision=s" % (INFLUX, ORG, BUCKET),
+        data="\n".join(lines).encode(), method="POST",
+        headers={"Authorization": "Token " + TOKEN})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        if response.status != 204:
+            sys.exit("InfluxDB answered %s" % response.status)
+    print("wrote %d outages" % len(lines))
+---
+
+
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app: updog-influx
+  name: sync
+  namespace: updog-influx
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app: updog-influx
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: updog-influx
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+          containers:
+          - name: sync
+            image: docker.io/library/python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+            command: ["python", "/script/sync.py"]
+            env:
+            - name: INFLUX_TOKEN
+              valueFrom:
+                secretKeyRef: {name: influx-write, key: token}
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: [ALL]}
+            volumeMounts:
+            - {mountPath: /script, name: script, readOnly: true}
+          volumes:
+          - name: script
+            configMap:
+              name: script
