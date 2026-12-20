@@ -671,6 +671,163 @@ class Describing(unittest.TestCase):
         self.assertIn("Ignored in your device labels: 'x' is odd", notices)
 
 
+class History(unittest.TestCase):
+    NOW = 1_800_000_000.0  # 2027-01-15 08:00 UTC
+
+    def store(self, directory=None, now=None):
+        clock = [now or self.NOW]
+        store = n.Store(directory or tempfile.mkdtemp(), now=lambda: clock[0])
+        store.namer = lambda remote: ["host.example", "Plex", "app"] if remote == "1.2.3.4" else None
+        return store, clock
+
+    def record(self, store, hours, every=20, down=1000):
+        t = self.NOW - hours * 3600
+        while t < self.NOW:
+            store.add_live({"t": t, "dt": every, "ip": {"10.0.0.1": {"down": down, "up": 100}, "10.0.0.2": {"down": 50, "up": 5}},
+                            "dest": {"1.2.3.4|443|TCP": {"down": down - 100, "up": 90, "who": {"10.0.0.1": [down - 100, 90]}},
+                                     "5.6.7.8|80|TCP": {"down": 10, "up": 1, "who": {"10.0.0.2": [10, 1]}}}})
+            store.add_apps({"t": t, "dt": every, "apps": {"10.0.0.1|Plex": [down - 100, 90, "app"], "10.0.0.2|Other": [50, 5, "protocol"]}})
+            t += every
+        store.flush()
+
+    def live(self, **extra):
+        return {"ready": True, "samples": deque(), "app_samples": deque(), "conns": {}, "since": self.NOW - 100, **extra}
+
+    def test_totals_are_written_per_five_minutes_in_a_file_per_day(self):
+        store, _ = self.store()
+        self.record(store, 1)
+        files = sorted(p.name for p in pathlib.Path(store.dir).iterdir())
+        self.assertEqual(files, ["2027-01-15.jsonl"])
+        lines = [json.loads(line) for line in (pathlib.Path(store.dir) / files[0]).read_text().splitlines()]
+        self.assertEqual(len(lines), 12)
+        self.assertEqual(lines[0]["ip"]["10.0.0.1"], [15000, 1500])  # 15 readings of 1000 down, 100 up
+        self.assertEqual(lines[0]["names"], {"1.2.3.4": ["host.example", "Plex", "app"]})
+
+    def test_only_the_busiest_places_are_kept_per_bucket(self):
+        store, _ = self.store()
+        with mock.patch.object(n, "STORE_DEST", 1):
+            self.record(store, 1)
+        self.assertEqual(list(store.records(self.NOW - 600, self.NOW)[0]["dest"]), ["1.2.3.4|443|TCP"])
+
+    def test_a_range_of_hours_is_read_back_from_the_stored_totals(self):
+        store, _ = self.store()
+        self.record(store, 3)
+        out = n.live_summary(self.live(), {}, self.NOW, window=3 * 3600, store=store)
+        self.assertEqual(out["total"], {"down": 567000, "up": 56700})  # 540 readings of 1,050 down and 105 up
+        self.assertEqual((out["covered"], out["start"], out["end"]), (10800, round(self.NOW - 10800), round(self.NOW)))
+        self.assertEqual(out["average"], {"down": 420, "up": 42})
+        self.assertEqual([a["app"] for a in out["apps"]], ["Plex", "Other"])
+        self.assertEqual(out["places"][0]["remote"], "host.example")
+        self.assertEqual(out["open"], 0)  # a range that ends now still has connections open now
+
+    def test_a_past_range_by_dates(self):
+        store, _ = self.store()
+        self.record(store, 3)
+        start, end = self.NOW - 2 * 3600, self.NOW - 3600
+        out = n.live_summary(self.live(), {}, self.NOW, start=start, end=end, store=store)
+        self.assertEqual(out["total"]["down"], 189000)  # one hour of 180 readings
+        self.assertIsNone(out["open"])
+        self.assertTrue(all(start <= p["t"] <= end for p in out["series"]))
+
+    def test_device_and_app_filters(self):
+        store, _ = self.store()
+        self.record(store, 1)
+        mine = self.live(since=self.NOW + 1)  # this run began after the stored hour, so all of it counts
+        out = n.live_summary(mine, {}, self.NOW, window=3600, store=store, device="10.0.0.2")
+        self.assertEqual(out["total"], {"down": 9000, "up": 900})
+        self.assertEqual([x["remote"] for x in out["places"]], ["5.6.7.8"])
+        out = n.live_summary(mine, {}, self.NOW, window=3600, store=store, app="Plex")
+        self.assertEqual(out["total"], {"down": 162000, "up": 16200})
+        self.assertEqual([d["ip"] for d in out["devices"]], ["10.0.0.1"])
+        self.assertEqual([p["remote"] for p in out["places"]], ["host.example"])  # only places whose app is Plex
+
+    def test_the_chart_never_gets_more_than_the_limit(self):
+        store, _ = self.store()
+        self.record(store, 48, every=300)
+        out = n.live_summary(self.live(), {}, self.NOW, window=48 * 3600, store=store)
+        self.assertLessEqual(len(out["series"]), n.POINTS)
+        self.assertEqual(out["total"]["down"], 48 * 12 * 1050)
+        # the rate of a bigger step is still bytes over the seconds covered, not a sum of rates
+        self.assertEqual(out["series"][0]["down"], round(1050 * 8 / 300))
+
+    def test_long_ranges_come_from_hourly_totals_and_give_the_same_sums(self):
+        store, _ = self.store()
+        self.record(store, 72, every=300)
+        raw = n.live_summary(self.live(), {}, self.NOW, window=2 * 86400, store=store)
+        hourly = n.live_summary(self.live(), {}, self.NOW, window=3 * 86400, store=store)
+        self.assertEqual(raw["total"]["down"], 2 * 288 * 1050)
+        self.assertEqual(hourly["total"]["down"], 3 * 288 * 1050)
+        self.assertEqual(len(store.hourly("2027-01-14")), 24)
+        self.assertEqual(store.hourly("2027-01-14")[0]["ip"]["10.0.0.1"], [12000, 1200])  # twelve five-minute readings
+
+    def test_this_runs_own_readings_are_not_counted_twice(self):
+        store, _ = self.store()
+        self.record(store, 1)  # stored while this run was going: its buckets end after the run began
+        live = self.live(since=self.NOW - 3600)
+        live["samples"].append({"t": self.NOW - 30, "dt": 20, "ip": {"10.0.0.9": {"down": 7, "up": 1}}, "dest": {}})
+        out = n.live_summary(live, {}, self.NOW, window=3600, store=store)
+        self.assertEqual((out["total"], [d["ip"] for d in out["devices"]]), ({"down": 7, "up": 1}, ["10.0.0.9"]))
+
+    def test_a_restart_in_the_middle_of_a_bucket_adds_up(self):
+        directory = tempfile.mkdtemp()
+        for _ in range(2):  # the same five minutes written twice
+            store, _clock = self.store(directory)
+            store.add_live({"t": self.NOW - 100, "dt": 20, "ip": {"10.0.0.1": {"down": 10, "up": 1}}, "dest": {}})
+            store.flush()
+        again, _ = self.store(directory)
+        self.assertEqual(again.records(self.NOW - 600, self.NOW)[0]["ip"]["10.0.0.1"], [20, 2])
+
+    def test_old_files_are_removed_and_the_first_day_is_known(self):
+        directory = pathlib.Path(tempfile.mkdtemp())
+        for day in ("2026-09-01", "2027-01-10", "2027-01-14"):
+            (directory / (day + ".jsonl")).write_text(json.dumps({"t": 1_799_000_000, "ip": {}, "apps": {}, "dest": {}}) + "\n")
+        store, _ = self.store(str(directory))
+        store.add_live({"t": self.NOW, "dt": 20, "ip": {"10.0.0.1": {"down": 1, "up": 1}}, "dest": {}})
+        store.flush()
+        self.assertEqual(sorted(p.name for p in directory.iterdir()), ["2027-01-10.jsonl", "2027-01-14.jsonl", "2027-01-15.jsonl"])
+        self.assertEqual(store.since(), 1_799_000_000)
+
+    def test_a_half_written_line_and_a_missing_folder_do_no_harm(self):
+        directory = pathlib.Path(tempfile.mkdtemp())
+        (directory / "2027-01-15.jsonl").write_text(json.dumps({"t": self.NOW - 300, "ip": {"10.0.0.1": [5, 5]}, "apps": {}, "dest": {}}) + "\n" + '{"t": 17999')
+        store, _ = self.store(str(directory))
+        self.assertEqual(len(store.records(self.NOW - 600, self.NOW)), 1)
+        missing = n.Store("/nonexistent/netmon-data")
+        self.assertFalse(missing.enabled)
+        self.assertIn("not there", missing.error)
+        missing.add_live({"t": self.NOW, "dt": 20, "ip": {"a": {"down": 1, "up": 1}}, "dest": {}})
+        missing.flush()  # nothing to write to, nothing raised
+        self.assertEqual(missing.records(self.NOW - 600, self.NOW + 1), [])
+
+    def test_a_folder_that_stops_working_is_reported_and_retried(self):
+        store, _ = self.store()
+        store.add_live({"t": self.NOW, "dt": 20, "ip": {"a": {"down": 1, "up": 1}}, "dest": {}})
+        with mock.patch("builtins.open", side_effect=OSError("stale file handle")):
+            store.flush()
+        self.assertEqual(store.error, "stale file handle")
+        store.add_live({"t": self.NOW + 400, "dt": 20, "ip": {"a": {"down": 1, "up": 1}}, "dest": {}})
+        store.flush()
+        self.assertIsNone(store.error)
+
+    def test_ranges_in_the_address_are_checked(self):
+        now = self.NOW
+        self.assertEqual(n.parse_range({"window": ["86400"]}, now), (now - 86400, now))
+        self.assertEqual(n.parse_range({"from": [str(now - 7200)], "to": [str(now - 3600)]}, now), (now - 7200, now - 3600))
+        default = (now - n.WINDOW, now)
+        for bad in ({"window": ["abc"]}, {"window": ["0"]}, {"window": [str(10 ** 9)]}, {"from": ["5"], "to": ["1"]},
+                    {"from": ["1"], "to": ["2"]}, {"from": [str(now - 100 * 86400)], "to": [str(now)]}, {"from": ["x"], "to": ["y"]}, {"from": ["1"]}):
+            self.assertEqual(n.parse_range(bad, now), default, bad)
+        self.assertEqual(n.parse_range({"from": [str(now - 60)], "to": [str(now + 99999)]}, now), (now - 60, now))  # the future is cut off
+
+    def test_the_api_reports_the_history(self):
+        store, _ = self.store()
+        self.record(store, 1)
+        snap = n.snapshot(Snapshot().state(), n.live_summary(self.live(), {}, self.NOW, window=3600, store=store), self.NOW,
+                          history={"enabled": True, "error": "disk full", "since": store.since(), "retain_days": 90})
+        self.assertEqual(snap["history"]["since"], round(self.NOW - 3600) - round(self.NOW - 3600) % 300)
+        self.assertTrue(any("History isn't being saved" in x and "disk full" in x for x in snap["notices"]))
+
+
 class Ranges(unittest.TestCase):
     def ranges(self, text=None):
         path = None
