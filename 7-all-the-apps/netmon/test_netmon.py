@@ -740,6 +740,8 @@ class History(unittest.TestCase):
         self.assertEqual(out["total"], {"down": 162000, "up": 16200})
         self.assertEqual([d["ip"] for d in out["devices"]], ["10.0.0.1"])
         self.assertEqual([p["remote"] for p in out["places"]], ["host.example"])  # only places whose app is Plex
+        self.assertIsNone(out["open"])  # open connections are not counted per app
+        self.assertEqual(out["devices_total"], 1)
 
     def test_the_chart_never_gets_more_than_the_limit(self):
         store, _ = self.store()
@@ -759,6 +761,17 @@ class History(unittest.TestCase):
         self.assertEqual(hourly["total"]["down"], 3 * 288 * 1050)
         self.assertEqual(len(store.hourly("2027-01-14")), 24)
         self.assertEqual(store.hourly("2027-01-14")[0]["ip"]["10.0.0.1"], [12000, 1200])  # twelve five-minute readings
+
+    def test_in_a_long_range_the_open_five_minutes_joins_its_hour(self):
+        store, _ = self.store()
+        self.record(store, 72, every=300)
+        store.add_live({"t": self.NOW + 10, "dt": 20, "ip": {"10.0.0.1": {"down": 500, "up": 5}}, "dest": {}})
+        now = self.NOW + 20
+        out = n.live_summary(self.live(), {}, now, window=3 * 86400, store=store)
+        self.assertEqual(out["total"]["down"], 3 * 288 * 1050 + 500)
+        hours = store.records(now - 3 * 86400, now)
+        self.assertTrue(all(r.get("w") == 3600 for r in hours))
+        self.assertEqual(len({r["t"] for r in hours}), len(hours))  # one record per hour, none twice
 
     def test_this_runs_own_readings_are_not_counted_twice(self):
         store, _ = self.store()

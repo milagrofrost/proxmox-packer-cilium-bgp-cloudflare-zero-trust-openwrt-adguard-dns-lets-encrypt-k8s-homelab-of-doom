@@ -538,6 +538,12 @@ data:
                     found += self.read_day(day) if end - start <= RAW_DAYS * 86400 else self.hourly(day)
             partial = self.finished()
             if partial:
+                if end - start > RAW_DAYS * 86400:  # a long range is in hours: the open five minutes joins its hour
+                    hour = int(partial["t"] // 3600) * 3600
+                    same = [r for r in found if r["t"] == hour]
+                    found = [r for r in found if r["t"] != hour]
+                    partial = merge_records(same + [partial], hour, 3600)
+                    partial["dest"] = top_dest(partial["dest"], STORE_DEST * 3)
                 found.append(partial)
             return [r for r in found if r["t"] + r.get("w", BUCKET) > start and r["t"] <= end]
 
@@ -714,7 +720,8 @@ data:
                 "rate": {k: round(sum(r[k] for r in recent) / len(recent)) for k in ("down", "up")},
                 "average": {"down": round(total["down"] * 8 / max(1, covered)), "up": round(total["up"] * 8 / max(1, covered))},
                 "peak": {k: max([r[k] for r in series] or [0]) for k in ("down", "up")},
-                "total": total, "open": None if historic else live["conns"].get(device, 0) if device else sum(live["conns"].values()),
+                "total": total, "open": None if historic or app else live["conns"].get(device, 0) if device else sum(live["conns"].values()),
+                "devices_total": (1 if device in devices else 0) if device else len(rows),
                 "devices": sorted(rows, key=by_size)[:20], "places": sorted(places, key=by_size)[:15],
                 "apps": app_rows, "apps_ready": live.get("apps_at") is not None,
                 "apps_error": live.get("netify_error"), "facts_error": live.get("facts_error"),
@@ -1253,7 +1260,8 @@ data:
     .status.stale i { background: var(--bad); }
     .spacer { flex: 1; }
     .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; }
-    .seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow: hidden; background: var(--surface); }
+    .seg { display: inline-flex; border: 1px solid var(--ring); border-radius: 8px; overflow-x: auto; max-width: 100%; background: var(--surface); }
+    .seg button { white-space: nowrap; }
     .seg button { border: 0; background: none; padding: 6px 12px; cursor: pointer; color: var(--ink-2); }
     .seg button + button { border-left: 1px solid var(--ring); }
     .seg button:hover { background: var(--wash); }
@@ -1262,6 +1270,27 @@ data:
     select, .btn { border: 1px solid var(--ring); background: var(--surface); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
     .btn:hover { background: var(--wash); }
     .chip { color: var(--ink-2); font-size: 13px; }
+    .filters { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; min-width: 0; }
+    .frow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    @media (max-width: 600px) {
+      .seg { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; overflow: hidden; }
+      .seg button { border: 0; padding: 8px 4px; }
+      .seg button:nth-child(n+5) { border-top: 1px solid var(--ring); }
+      .seg button:not(:nth-child(4n+1)) { border-left: 1px solid var(--ring); }
+      .frow > select { flex: 1 1 100%; }
+    }
+    .custom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; border: 1px solid var(--ring); border-radius: 8px; background: var(--surface); }
+    .custom label { color: var(--ink-2); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    input[type="datetime-local"] { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 5px 8px; }
+    .custom .err { color: var(--bad); font-size: 13px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--ring); border-radius: 999px; padding: 2px 4px 2px 12px; background: var(--surface); font-size: 13.5px; }
+    .pill.fixed { padding-right: 12px; }
+    .pill button { border: 0; background: var(--wash); border-radius: 50%; width: 20px; height: 20px; line-height: 18px; cursor: pointer; color: var(--ink-2); padding: 0; }
+    .pill button:hover { color: var(--ink); }
+    .scope { color: var(--ink-2); font-weight: 400; font-size: 13px; margin-left: 8px; }
+    .sec { margin: 22px 0 10px; }
+    .sec h3 { margin: 0; }
+    .sec p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
 
     .notice { display: flex; gap: 10px; align-items: flex-start; background: var(--bad-wash); border-left: 4px solid var(--bad);
       border-radius: 0 8px 8px 0; padding: 10px 14px; margin-bottom: 12px; }
@@ -1358,15 +1387,12 @@ data:
         <section class="card" id="c-devices"></section>
       </div>
       <section class="card" id="c-places" style="margin-bottom:12px"></section>
-      <h3>This month</h3>
-      <div class="grid two">
-        <section class="card" id="c-mdevices"></section>
-        <section class="card" id="c-kinds"></section>
-      </div>
+      <div class="sec"><h3>From the router itself</h3><p>These come straight from the router's own counters. They do not follow the range, device or app chosen above.</p></div>
       <div class="grid two">
         <section class="card" id="c-wan"></section>
         <section class="card" id="c-lan"></section>
       </div>
+      <section class="card" id="c-kinds"></section>
       <footer id="foot"></footer>
     </main>
     <div id="tip" role="status"></div>
@@ -1414,6 +1440,14 @@ data:
         return [Math.round(bps / 1e3), "kbit/s"];
       },
       rate(bps) { return this.rateParts(bps).join(" "); },
+      stamp: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
+      day: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }),
+      weekdayHour: new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric" }),
+      dur(sec) {
+        if (sec < 3600) return Math.max(1, Math.round(sec / 60)) + " min";
+        const n = sec < 172800 ? Math.round(sec / 360) / 10 : Math.round(sec / 8640) / 10, u = sec < 172800 ? "hour" : "day";
+        return n + " " + u + (n === 1 ? "" : "s");
+      },
       clock: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }),
       clockS: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }),
       ago(sec) { return sec < 90 ? Math.max(0, Math.round(sec)) + " s ago" : Math.round(sec / 60) + " min ago"; },
@@ -1426,16 +1460,23 @@ data:
 
     // ---------- state ----------
     const q = new URLSearchParams(location.hash.slice(1));
+    const num = (k) => { const v = Number(q.get(k)); return v > 0 ? v : 0; };
     const state = {
-      window: Number(q.get("window")) || 300, device: q.get("device") || "", data: null, sig: "", tables: {}, observers: [],
+      window: num("window") || 300, from: num("from"), to: num("to"), device: q.get("device") || "", app: q.get("app") || "",
+      customOpen: false, customError: "", data: null, sig: "", fsig: "", tables: {}, observers: [],
       theme: localStorage.getItem("netmon-theme") || "auto",
     };
+    if (state.from && state.to && state.to > state.from) state.window = 0; else state.from = state.to = 0;
+    const isCustom = () => !!(state.from && state.to);
     function remember() {
       const p = new URLSearchParams();
-      if (state.window !== 300) p.set("window", state.window);
+      if (isCustom()) { p.set("from", state.from); p.set("to", state.to); } else if (state.window !== 300) p.set("window", state.window);
       if (state.device) p.set("device", state.device);
+      if (state.app) p.set("app", state.app);
       history.replaceState(null, "", "#" + p);
     }
+    const apiQuery = () => (isCustom() ? "from=" + state.from + "&to=" + state.to : "window=" + state.window) +
+      "&device=" + encodeURIComponent(state.device) + "&app=" + encodeURIComponent(state.app);
     function applyTheme() {
       if (state.theme === "auto") document.documentElement.removeAttribute("data-theme");
       else document.documentElement.dataset.theme = state.theme;
@@ -1470,13 +1511,13 @@ data:
       svg.append(s("circle", { class: "spd", cx: x, cy: y, r: 4 }));
       return svg;
     }
-    function card(el, title, sub, build) {
+    function card(el, title, scope, sub, build) {
       // The chart and its table twin live in the same card; the button flips between them.
       const key = el.id;
       const body = build();
       el.className = "card" + (state.tables[key] ? " as-table" : "");
       put(el,
-        h("div", { class: "card-head" }, h("h2", { text: title }),
+        h("div", { class: "card-head" }, h("h2", null, title, scope ? h("span", { class: "scope", text: scope }) : null),
           body.table ? h("button", { class: "btn", type: "button", "aria-pressed": !!state.tables[key], text: state.tables[key] ? "Chart" : "Table",
             onclick: () => { state.tables[key] = !state.tables[key]; paint(); } }) : null),
         h("p", { class: "sub", text: sub }),
@@ -1498,34 +1539,56 @@ data:
       return host;
     }
 
-    function lineChart(series, window_) {
+    function axisTime(t, span) {
+      const ms = t * 1000;
+      return span < 1200 ? fmt.clockS.format(ms) : span <= 30 * 3600 ? fmt.clock.format(ms) : span <= 8 * 86400 ? fmt.weekdayHour.format(ms) : fmt.day.format(ms);
+    }
+    function tipTime(t, span) { return span <= 3600 ? fmt.clockS.format(t * 1000) : fmt.stamp.format(t * 1000); }
+    function lineChart(series, t0, t1, endsNow) {
       const host = h("div", { class: "chart" });
       return responsive(host, (W) => {
-        const H = 250, m = { l: 62, r: 92, t: 12, b: 28 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+        const H = 250, m = { l: 62, r: endsNow ? 92 : 16, t: 12, b: 28 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
         const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, tabindex: 0, role: "img",
-          "aria-label": "Download and upload rate over the selected time. The table view has the same numbers." });
-        const t0 = series[0].t, t1 = series[series.length - 1].t, span = Math.max(1, t1 - t0);
+          "aria-label": "Download and upload rate over the selected range. The table view has the same numbers." });
+        const span = Math.max(1, t1 - t0);
         const max = Math.max(...series.map((p) => Math.max(p.down, p.up)), 1e5);
         const step = niceStep(max, 4), top = step * 4, X = (t) => m.l + ((t - t0) / span) * pw, Y = (v) => m.t + ph - (v / top) * ph;
         for (let i = 0; i <= 4; i++) {
           const v = step * i, y = Y(v);
           svg.append(s("line", { class: i ? "grid" : "axis", x1: m.l, x2: W - m.r, y1: y, y2: y }), s("text", { x: m.l - 8, y: y + 4, "text-anchor": "end", text: i ? fmt.rate(v) : "0" }));
         }
-        const ticks = Math.max(1, Math.min(6, Math.floor(pw / (span < 1200 ? 130 : 90))));
+        const ticks = Math.max(1, Math.min(6, Math.floor(pw / (span < 1200 ? 130 : span > 8 * 86400 ? 70 : 100))));
         for (let i = 0; i <= ticks; i++) {
           const t = t0 + (span * i) / ticks;
-          svg.append(s("text", { x: X(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", text: (span < 1200 ? fmt.clockS : fmt.clock).format(t * 1000) }));
+          svg.append(s("text", { x: X(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle", text: axisTime(t, span) }));
         }
+        // A gap in the readings (a restart, or time before the history began) is left empty, not joined by a line.
+        const gaps = series.slice(1).map((p, i) => p.t - series[i].t).sort((a, b) => a - b);
+        const limit = Math.max((gaps[Math.floor(gaps.length / 2)] || 0) * 4, 120);
+        const runs = []; let run = [];
+        series.forEach((p, i) => { if (i && p.t - series[i - 1].t > limit) { runs.push(run); run = []; } run.push(p); });
+        runs.push(run);
         for (const [key, cls] of [["down", 1], ["up", 2]]) {
-          const pts = series.map((p) => `${X(p.t).toFixed(1)},${Y(p[key]).toFixed(1)}`);
-          svg.append(s("polygon", { class: "a" + cls, points: `${X(t0)},${Y(0)} ${pts.join(" ")} ${X(t1)},${Y(0)}` }), s("polyline", { class: "l" + cls, points: pts.join(" ") }));
+          for (const r of runs) {
+            const pts = r.map((p) => `${X(p.t).toFixed(1)},${Y(p[key]).toFixed(1)}`);
+            if (r.length > 1) svg.append(s("polygon", { class: "a" + cls, points: `${X(r[0].t)},${Y(0)} ${pts.join(" ")} ${X(r[r.length - 1].t)},${Y(0)}` }));
+            svg.append(r.length > 1 ? s("polyline", { class: "l" + cls, points: pts.join(" ") }) : s("circle", { class: "d" + cls, cx: X(r[0].t), cy: Y(r[0][key]), r: 3 }));
+          }
         }
-        // End dots with their values; the lower label is left out when the two would touch (the legend and tooltip carry it).
-        const last = series[series.length - 1], yd = Y(last.down), yu = Y(last.up);
-        svg.append(s("circle", { class: "d1", cx: X(t1), cy: yd, r: 4 }), s("circle", { class: "d2", cx: X(t1), cy: yu, r: 4 }));
-        const hi = last.down >= last.up ? "down" : "up", lo = hi === "down" ? "up" : "down";
-        svg.append(s("text", { x: X(t1) + 10, y: Y(last[hi]) + 4, text: fmt.rate(last[hi]) }));
-        if (Math.abs(yd - yu) >= 16) svg.append(s("text", { x: X(t1) + 10, y: Y(last[lo]) + 4, text: fmt.rate(last[lo]) }));
+        if (endsNow) {
+          // End dots with their values; the lower label is left out when the two would touch (the legend and tooltip carry it).
+          const last = series[series.length - 1], yd = Y(last.down), yu = Y(last.up);
+          svg.append(s("circle", { class: "d1", cx: X(last.t), cy: yd, r: 4 }), s("circle", { class: "d2", cx: X(last.t), cy: yu, r: 4 }));
+          const hi = last.down >= last.up ? "down" : "up", lo = hi === "down" ? "up" : "down";
+          svg.append(s("text", { x: X(last.t) + 10, y: Y(last[hi]) + 4, text: fmt.rate(last[hi]) }));
+          if (Math.abs(yd - yu) >= 16) svg.append(s("text", { x: X(last.t) + 10, y: Y(last[lo]) + 4, text: fmt.rate(last[lo]) }));
+        }
+        // The biggest point of each series is named, so a week of traffic has a number on it.
+        if (!endsNow || span > 3600) {
+          const big = (key) => series.reduce((b, p) => (p[key] > b[key] ? p : b), series[0]);
+          const b = big("down");
+          if (b.down > 0) svg.append(s("text", { x: Math.min(Math.max(X(b.t), m.l + 40), W - m.r - 40), y: Math.max(m.t + 10, Y(b.down) - 6), "text-anchor": "middle", text: "Peak " + fmt.rate(b.down) }));
+        }
         const cross = s("line", { class: "cross", y1: m.t, y2: m.t + ph, style: "display:none" });
         const dd = s("circle", { class: "d1", r: 4, style: "display:none" }), du = s("circle", { class: "d2", r: 4, style: "display:none" });
         svg.append(cross, dd, du);
@@ -1534,7 +1597,7 @@ data:
           cross.setAttribute("x1", x); cross.setAttribute("x2", x); dd.setAttribute("cx", x); dd.setAttribute("cy", Y(p.down)); du.setAttribute("cx", x); du.setAttribute("cy", Y(p.up));
           for (const e of [cross, dd, du]) e.style.display = "";
           const box = svg.getBoundingClientRect();
-          showTip(cx ?? box.left + x, cy ?? box.top + m.t, fmt.clockS.format(p.t * 1000),
+          showTip(cx ?? box.left + x, cy ?? box.top + m.t, tipTime(p.t, span),
             [{ key: "k1", label: "Download", value: fmt.rate(p.down) }, { key: "k2", label: "Upload", value: fmt.rate(p.up) }]);
         };
         const near = (ev) => { const r = svg.getBoundingClientRect(), tx = t0 + ((ev.clientX - r.left - m.l) / pw) * span; let b = 0;
@@ -1591,7 +1654,7 @@ data:
         const hover = (ev) => showTip(ev.clientX, ev.clientY, opts.tipTitle(r), [{ label: "Down", value: fmt.bytes(r.down) }, { label: "Up", value: fmt.bytes(r.up) }, ...(opts.tipRows ? opts.tipRows(r) : [])]);
         const common = { onpointermove: hover, onpointerleave: hideTip };
         return opts.pick
-          ? h("button", { class: "row", type: "button", "aria-pressed": state.device === r.ip, ...common, onclick: () => pick(state.device === r.ip ? "" : r.ip) }, kids)
+          ? h("button", { class: "row", type: "button", "aria-pressed": opts.pick.on(r), ...common, onclick: () => opts.pick.set(r) }, kids)
           : h("div", { class: "row", tabindex: 0, onfocus: (ev) => { const b = ev.target.getBoundingClientRect(); showTip(b.left + 40, b.top, opts.tipTitle(r), [{ label: "Down", value: fmt.bytes(r.down) }, { label: "Up", value: fmt.bytes(r.up) }]); }, onblur: hideTip, ...common }, kids);
       }));
     }
@@ -1599,8 +1662,62 @@ data:
     function deviceTitle(r) { return [who(r), r.name ? h("small", { text: r.ip }) : null]; }
 
     // ---------- painting ----------
-    function pick(ip) { state.device = ip; remember(); load(true); }
-    function setWindow(w) { state.window = w; remember(); load(true); }
+    function refresh() { remember(); load(true); }
+    function pick(ip) { state.device = ip; refresh(); }
+    function pickApp(name) { state.app = name; refresh(); }
+    function setWindow(w) { state.window = w; state.from = state.to = 0; state.customOpen = false; state.customError = ""; refresh(); }
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const toLocal = (sec) => { const d = new Date(sec * 1000); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+    function applyCustom(fromText, toText) {
+      const from = Date.parse(fromText) / 1000, to = Date.parse(toText) / 1000, keep = (state.data && state.data.history && state.data.history.retain_days) || 90;
+      if (!(from > 0) || !(to > 0)) state.customError = "Pick both a start and an end.";
+      else if (to <= from) state.customError = "The end has to be after the start.";
+      else if (to - from > keep * 86400) state.customError = `A range can be at most ${keep} days.`;
+      else if (to < Date.now() / 1000 - keep * 86400) state.customError = `History only goes back ${keep} days.`;
+      else { state.from = Math.round(from); state.to = Math.round(Math.min(to, Date.now() / 1000)); state.window = 0; state.customOpen = false; state.customError = ""; return refresh(); }
+      state.fsig = ""; paint();
+    }
+    const rangeText = () => (isCustom() ? fmt.stamp.format(state.from * 1000) + " to " + fmt.stamp.format(state.to * 1000) : "last " + fmt.span(state.window));
+    function pill(text, onclear) {
+      return h("span", { class: "pill" + (onclear ? "" : " fixed") }, text, onclear ? h("button", { type: "button", "aria-label": "Remove " + text, onclick: onclear, text: "\u00d7" }) : null);
+    }
+
+    function paintFilters(d, names) {
+      // Rebuilt only when a choice changes, so a half-typed date is not wiped by the refresh every ten seconds.
+      const list = [...names].sort((a, b) => (a[1] || a[0]).localeCompare(b[1] || b[0]));
+      const sig = JSON.stringify([state.window, state.from, state.to, state.device, state.app, state.customOpen, state.customError, list, d.windows, d.history && d.history.since]);
+      if (sig === state.fsig || (state.customOpen && $("#filters").contains(document.activeElement) && state.fsig)) return;
+      state.fsig = sig;
+      const since = d.history && d.history.since, now = Date.now() / 1000;
+      const from = h("input", { type: "datetime-local", id: "cf", value: toLocal(isCustom() ? state.from : now - 86400), max: toLocal(now), min: since ? toLocal(since) : null }),
+            to = h("input", { type: "datetime-local", id: "ct", value: toLocal(isCustom() ? state.to : now), max: toLocal(now), min: since ? toLocal(since) : null });
+      const sel = h("select", { "aria-label": "Device", onchange: (ev) => pick(ev.target.value) },
+        h("option", { value: "", text: "All devices" }),
+        list.map(([ip, n]) => h("option", { value: ip, text: n ? `${n} (${ip})` : ip, selected: ip === state.device })));
+      put($("#filters"),
+        h("div", { class: "frow" },
+          h("div", { class: "seg", role: "group", "aria-label": "Time range" },
+            d.windows.map((w) => h("button", { type: "button", "aria-pressed": !isCustom() && state.window === w, onclick: () => setWindow(w), text: fmt.span(w) })),
+            h("button", { type: "button", "aria-pressed": isCustom(), "aria-expanded": state.customOpen, onclick: () => { state.customOpen = !state.customOpen; state.customError = ""; state.fsig = ""; paint(); }, text: "Custom" })),
+          sel),
+        state.customOpen ? h("div", { class: "custom" },
+          h("label", null, "From", from), h("label", null, "To", to),
+          h("button", { class: "btn", type: "button", onclick: () => applyCustom(from.value, to.value), text: "Show" }),
+          since ? h("span", { class: "chip", text: "History starts " + fmt.stamp.format(since * 1000) + "." }) : null,
+          state.customError ? h("span", { class: "err", role: "alert", text: state.customError }) : null) : null,
+        h("div", { class: "frow" }, h("span", { class: "chip", text: "Showing" }),
+          pill(rangeText(), state.window === 300 && !isCustom() ? null : () => setWindow(300)),
+          pill(state.device ? (names.get(state.device) || state.device) : "All devices", state.device ? () => pick("") : null),
+          state.app ? pill(state.app, () => pickApp("")) : null,
+          h("span", { class: "chip", text: "Everything below follows these." })));
+    }
+
+    const median = (xs) => { const s2 = [...xs].sort((a, b) => a - b); return s2.length ? s2[Math.floor(s2.length / 2)] : 0; };
+    function downsample(values, n) {
+      if (values.length <= n) return values;
+      const out = []; for (let i = 0; i < n; i++) { const a = Math.floor((i * values.length) / n), b = Math.max(a + 1, Math.floor(((i + 1) * values.length) / n)); out.push(Math.max(...values.slice(a, b))); }
+      return out;
+    }
 
     function paint() {
       state.observers.forEach((o) => o.disconnect()); state.observers = [];
@@ -1608,68 +1725,72 @@ data:
       const live = d.live, month = d.month, ready = live && live.ready;
 
       const names = new Map();
-      [...(ready ? live.devices : []), ...(month ? month.devices : [])].forEach((r) => names.set(r.ip, r.name || ""));
-      const sel = h("select", { "aria-label": "Device", onchange: (ev) => pick(ev.target.value) },
-        h("option", { value: "", text: "All devices" }),
-        [...names].sort((a, b) => (a[1] || a[0]).localeCompare(b[1] || b[0])).map(([ip, n]) => h("option", { value: ip, text: n ? `${n} (${ip})` : ip, selected: ip === state.device })));
-      put($("#filters"),
-        h("div", { class: "seg", role: "group", "aria-label": "Time range" }, d.windows.filter((w) => w <= 3600).map((w) => h("button", { type: "button", "aria-pressed": state.window === w, onclick: () => setWindow(w), text: fmt.span(w) }))),
-        sel, state.device ? h("button", { class: "btn", type: "button", onclick: () => pick(""), text: "Clear device" }) : null,
-        h("span", { class: "chip", text: "Range and device apply to everything below except the daily totals." }));
-
+      [...(ready ? live.devices : []), ...(month ? month.devices : [])].forEach((r) => names.set(r.ip, r.name || names.get(r.ip) || ""));
+      if (state.device && !names.has(state.device)) names.set(state.device, "");
+      paintFilters(d, names);
       put($("#notices"), d.notices.map((n) => h("div", { class: "notice", role: "alert" }, h("b", { text: "Problem" }), h("span", { text: n }))));
 
+      const who1 = state.device ? (names.get(state.device) || state.device) : "all devices";
+      const scope = "\u00b7 " + rangeText() + " \u00b7 " + who1 + (state.app ? " \u00b7 " + state.app : "");
       const unit = (bps) => { const [v, u] = fmt.rateParts(bps); return [v, h("span", { class: "unit", text: u })]; };
-      const sparkOf = (key) => sparkline((live.series || []).slice(-24).map((p) => p[key]), key === "down" ? 240 : 120, 36);
+      const nowStyle = ready && !isCustom() && state.window <= 900;  // short ranges ending now read as "now"; longer ones as averages
+      const sparkOf = (key) => sparkline(downsample((live.series || []).map((p) => p[key]), 24), key === "down" ? 240 : 120, 36);
+      const span = ready ? Math.max(1, live.end - live.start) : 1;
       put($("#kpis"), (ready ? [
-        h("div", { class: "card tile hero" }, h("div", { class: "label", text: "Download now" }), h("div", { class: "value" }, unit(live.rate.down)),
-          h("div", { class: "note", text: "Peak " + fmt.rate(live.peak.down) + " in this range" }), sparkOf("down")),
-        h("div", { class: "card tile" }, h("div", { class: "label", text: "Upload now" }), h("div", { class: "value" }, unit(live.rate.up)),
+        h("div", { class: "card tile hero" }, h("div", { class: "label", text: nowStyle ? "Download now" : "Download, average" }),
+          h("div", { class: "value" }, unit(nowStyle ? live.rate.down : live.average.down)),
+          h("div", { class: "note", text: "Peak " + fmt.rate(live.peak.down) + (nowStyle ? " in this range" : "") }), sparkOf("down")),
+        h("div", { class: "card tile" }, h("div", { class: "label", text: nowStyle ? "Upload now" : "Upload, average" }), h("div", { class: "value" }, unit(nowStyle ? live.rate.up : live.average.up)),
           h("div", { class: "note", text: "Peak " + fmt.rate(live.peak.up) }), sparkOf("up")),
         h("div", { class: "card tile" }, h("div", { class: "label", text: "Moved in range" }), h("div", { class: "value", text: fmt.bytes(live.total.down + live.total.up) }),
-          h("div", { class: "note", text: "↓ " + fmt.bytes(live.total.down) + "  ↑ " + fmt.bytes(live.total.up) })),
-        h("div", { class: "card tile" }, h("div", { class: "label", text: "Active devices" }), h("div", { class: "value", text: String(state.device ? 1 : live.devices.length) }),
+          h("div", { class: "note", text: "\u2193 " + fmt.bytes(live.total.down) + "  \u2191 " + fmt.bytes(live.total.up) })),
+        h("div", { class: "card tile" }, h("div", { class: "label", text: "Active devices" }), h("div", { class: "value", text: String(live.devices_total) }),
           h("div", { class: "note", text: state.device ? "the selected one" : "moved data in this range" })),
-        h("div", { class: "card tile" }, h("div", { class: "label", text: "Open connections" }), h("div", { class: "value", text: String(live.open) }),
-          h("div", { class: "note", text: state.device ? "from this device" : "to the internet" })),
+        live.open != null ? h("div", { class: "card tile" }, h("div", { class: "label", text: "Open connections" }), h("div", { class: "value", text: String(live.open) }),
+          h("div", { class: "note", text: state.device ? "from this device" : "to the internet" })) : null,
       ] : [h("div", { class: "card tile hero" }, h("div", { class: "label", text: "Right now" }), h("div", { class: "note", text: "Taking the first reading. Numbers appear after the next one (every " + (live && live.interval || 20) + " seconds)." }))]));
 
       const thr = $("#c-through");
-      if (ready && live.series.length >= 2) {
-        const sub = live.span < state.window - 5 ? `Collecting history: ${Math.round(live.span / 60 * 10) / 10} of ${state.window / 60} minutes so far (kept in memory, so a restart starts it again).` : "Internet traffic, one reading every " + live.interval + " seconds.";
-        card(thr, state.device ? "Throughput: " + (names.get(state.device) || state.device) : "Throughput", sub, () => ({
-          legend: legend([["k1", "Download"], ["k2", "Upload"]]), chart: lineChart(live.series, state.window),
-          table: makeTable(["Time", "Download", "Upload"], [...live.series].reverse().map((p) => [fmt.clock.format(p.t * 1000), fmt.rate(p.down), fmt.rate(p.up)])) }));
-      } else card(thr, "Throughput", "", () => ({ chart: h("div", { class: "empty", text: "Collecting readings. The chart appears after two." }) }));
+      const covered = ready ? live.covered : 0, partial = ready && covered < span * 0.9;
+      const since = d.history && d.history.since;
+      const coverage = !partial ? "" : `Data covers ${fmt.dur(covered)} of these ${fmt.dur(span)}` +
+        (d.history && d.history.enabled ? (since ? `; history began ${fmt.stamp.format(since * 1000)}.` : ".") : "; history isn't being saved, so only this run's readings are here.");
+      if (ready && live.series.length >= 1) {
+        const stepSec = median(live.series.slice(1).map((p, i) => p.t - live.series[i].t));
+        const endsNow = d.now - live.end < 180;
+        card(thr, "Throughput", scope, [coverage, "One point is " + (stepSec < 90 ? Math.round(stepSec) + " seconds" : fmt.dur(stepSec)) + "."].filter(Boolean).join(" "), () => ({
+          legend: legend([["k1", "Download"], ["k2", "Upload"]]), chart: lineChart(live.series, live.start, live.end, endsNow),
+          table: makeTable(["Time", "Download", "Upload"], [...live.series].reverse().map((p) => [tipTime(p.t, span), fmt.rate(p.down), fmt.rate(p.up)])) }));
+      } else card(thr, "Throughput", scope, coverage, () => ({ chart: h("div", { class: "empty", text: ready ? "No readings in this range." : "Collecting readings. The chart appears after two." }) }));
 
+      const empty = (t) => h("div", { class: "empty", text: t });
       if (ready) {
-        card($("#c-apps"), "Apps right now", live.apps_error ? "App names are unavailable right now (see the notice above)." : "What the traffic was, as the router's deep packet inspection sees it. A site tag means no app was recognised, so it is named by its site.", () => ({
-          chart: !live.apps_ready ? h("div", { class: "empty", text: "Waiting for the router's app tally." }) : live.apps.length ? rankedRows(live.apps, { title: (r) => [r.app, r.kind === "site" ? h("span", { class: "tag", text: "site" }) : r.kind === "protocol" ? h("span", { class: "tag", text: "protocol" }) : null],
-            meta: (r) => r.who ? "from " + r.who : "", tipTitle: (r) => r.app, tipRows: (r) => [{ label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
+        const noData = ready && live.total.down + live.total.up === 0 ? "Nothing moved in this range." : "Nothing here for this selection.";
+        card($("#c-apps"), "Apps", scope, live.apps_error ? "App names are unavailable right now (see the notice above)." : "What the traffic was, as the router's deep packet inspection sees it. A site tag means no app was recognised, so it is named by its site. Click one to look at only that app.", () => ({
+          chart: !live.apps_ready ? empty("Waiting for the router's app tally.") : live.apps.length ? rankedRows(live.apps, { title: (r) => [r.app, r.kind === "site" ? h("span", { class: "tag", text: "site" }) : r.kind === "protocol" ? h("span", { class: "tag", text: "protocol" }) : null],
+            pick: { on: (r) => state.app === r.app, set: (r) => pickApp(state.app === r.app ? "" : r.app) },
+            meta: (r) => r.who ? "from " + r.who : "", tipTitle: (r) => r.app, tipRows: (r) => [{ label: "From", value: r.who }] }) : empty(noData),
           table: makeTable(["App", "How named", "From", "Down", "Up"], (live.apps || []).map((r) => [r.app, r.kind, r.who, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
-        card($("#c-devices"), "Devices right now", "Who moved data in this range. Click one to look at only that device.", () => ({
-          chart: live.devices.length ? rankedRows(live.devices.slice(0, 12), { pick: true, spark: true, title: deviceTitle, about: (r) => r.about, meta: (r) => r.conns + " open", tipTitle: who }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
-          table: makeTable(["Device", "Address", "About", "Down", "Up", "Open"], live.devices.map((r) => [r.name || "-", r.ip, r.about || "", fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
-        card($("#c-places"), "Where it went", "By the name in the connection or in a DNS lookup. A grey tag is the app, or a range you named or a common provider.", () => ({
+        card($("#c-devices"), "Devices", scope, "Who moved data in this range. Click one to look at only that device.", () => ({
+          chart: live.devices.length ? rankedRows(live.devices.slice(0, 12), { pick: { on: (r) => state.device === r.ip, set: (r) => pick(state.device === r.ip ? "" : r.ip) }, spark: true, title: deviceTitle, about: (r) => r.about,
+            meta: (r) => (r.conns == null ? "" : r.conns + " open"), tipTitle: who }) : empty(noData),
+          table: makeTable(["Device", "Address", "About", "Down", "Up", "Open"], live.devices.map((r) => [r.name || "-", r.ip, r.about || "", fmt.bytes(r.down), fmt.bytes(r.up), r.conns == null ? "" : r.conns])) }));
+        card($("#c-places"), "Where it went", scope, "By the name in the connection or in a DNS lookup. A grey tag is the app, or a range you named or a common provider." + (live.span && live.end - live.start > 3600 ? " For a long range, the busiest places of each hour." : ""), () => ({
           chart: live.places.length ? rankedRows(live.places, { title: (r) => [r.remote, r.kind === "range" ? h("span", { class: "tag", text: "range" }) : null, r.app ? h("span", { class: "tag", text: r.app }) : null, r.extra ? h("small", { text: r.extra }) : null],
-            meta: (r) => r.ports + (r.who ? " · from " + r.who : ""), tipTitle: (r) => r.remote, tipRows: (r) => [{ label: "Ports", value: r.ports }, { label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
+            meta: (r) => r.ports + (r.who ? " \u00b7 from " + r.who : ""), tipTitle: (r) => r.remote, tipRows: (r) => [{ label: "Ports", value: r.ports }, { label: "From", value: r.who }] }) : empty(noData),
           table: makeTable(["Place", "Ports", "From", "Down", "Up"], live.places.map((r) => [r.remote, r.ports, r.who, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
-      } else for (const id of ["#c-apps", "#c-devices", "#c-places"]) card($(id), id === "#c-apps" ? "Apps right now" : id === "#c-devices" ? "Devices right now" : "Where it went", "", () => ({ chart: h("div", { class: "empty", text: "Waiting for the first reading." }) }));
+      } else for (const [id, t] of [["#c-apps", "Apps"], ["#c-devices", "Devices"], ["#c-places", "Where it went"]]) card($(id), t, scope, "", () => ({ chart: empty("Waiting for the first reading.") }));
 
-      const none = (t) => h("div", { class: "empty", text: t });
       if (month) {
-        const scope = state.device ? "For " + (names.get(state.device) || state.device) + "." : "";
-        card($("#c-mdevices"), "Devices this month", "Traffic with the internet since the month began. " + scope, () => ({
-          chart: month.devices.length ? rankedRows(month.devices.slice(0, 12), { pick: true, title: deviceTitle, about: (r) => r.about, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: who }) : none("No traffic recorded this month."),
-          table: makeTable(["Device", "Address", "About", "Down", "Up"], month.devices.map((r) => [r.name || "-", r.ip, r.about || "", fmt.bytes(r.down), fmt.bytes(r.up)])) }));
-        card($("#c-kinds"), "Kinds of traffic this month", "What the router recognised the traffic as. " + scope, () => ({
-          chart: month.kinds.length ? rankedRows(month.kinds.slice(0, 12), { title: (r) => r.kind, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: (r) => r.kind }) : none("Nothing recorded."),
+        const mscope = "\u00b7 this month \u00b7 " + who1;
+        card($("#c-kinds"), "Kinds of traffic", mscope, "What the router recognised the traffic as (HTTPS, QUIC and so on). It only has whole months, so it ignores the range and the app.", () => ({
+          chart: month.kinds.length ? rankedRows(month.kinds.slice(0, 12), { title: (r) => r.kind, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: (r) => r.kind }) : empty("Nothing recorded."),
           table: makeTable(["Kind", "Down", "Up", "Connections"], month.kinds.map((r) => [r.kind, fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
         for (const [id, key, title, sub] of [["#c-wan", "wan", "Internet connection by day", "What crosses the WAN port, which is what the provider sees."],
                                               ["#c-lan", "lan", "Home network by day", "Everything the router passes on the home side, so it also counts traffic between home networks."]]) {
           const days = [...month[key]].reverse();
-          card($(id), title, sub, () => days.length ? ({ legend: legend([["k1", "Download"], ["k2", "Upload"]]), chart: dayChart(days),
-            table: makeTable(["Day", "Download", "Upload", "Total"], [...days].reverse().map((r) => [r.date, fmt.bytes(r.down), fmt.bytes(r.up), fmt.bytes(r.down + r.up)])) }) : ({ chart: none("No daily totals yet. The router started counting this port recently.") }));
+          card($(id), title, "\u00b7 all devices", sub, () => days.length ? ({ legend: legend([["k1", "Download"], ["k2", "Upload"]]), chart: dayChart(days),
+            table: makeTable(["Day", "Download", "Upload", "Total"], [...days].reverse().map((r) => [r.date, fmt.bytes(r.down), fmt.bytes(r.up), fmt.bytes(r.down + r.up)])) }) : ({ chart: empty("No daily totals yet. The router started counting this port recently.") }));
         }
       }
       tickStatus();
@@ -1679,8 +1800,10 @@ data:
       const age = Date.now() / 1000 - d.now, stale = !!d.notices.length && age > 120;
       const st = $("#status"); st.className = "status" + (d.notices.length ? " stale" : "");
       st.lastChild.textContent = (d.notices.length ? "Attention needed" : "Live") + " · updated " + fmt.ago(age);
-      $("#foot").textContent = "Source: the router (nlbwmon, vnstat, open connections, netifyd) and AdGuard Home's DNS log. Readings every " + ((d.live && d.live.interval) || 20) +
-        " seconds; the history lives in memory and starts again when the pod restarts. Names come from what devices asked DNS for since then.";
+      const hist = d.history || {};
+      $("#foot").textContent = "Source: the router (nlbwmon, vnstat, open connections, netifyd) and AdGuard Home's DNS log. Readings every " + ((d.live && d.live.interval) || 20) + " seconds. " +
+        (hist.enabled ? `Five-minute totals are kept for ${hist.retain_days} days` + (hist.since ? ", since " + fmt.stamp.format(hist.since * 1000) : "") + "; a range of more than a day shows the busiest places of each hour."
+          : "History isn't being saved, so only the last hour is kept and a restart starts it again.");
     }
 
     // ---------- loading ----------
@@ -1690,15 +1813,16 @@ data:
       busy = true;
       const slow = setTimeout(() => $("#app").classList.add("loading"), 700);  // hold the old picture dimmed, never blank
       try {
-        const r = await fetch("api?window=" + state.window + "&device=" + encodeURIComponent(state.device), { cache: "no-store" });
+        const r = await fetch("api?" + apiQuery(), { cache: "no-store" });
         if (!r.ok) throw new Error("HTTP " + r.status);
-        const data = await r.json(), sig = JSON.stringify({ ...data, now: 0 }) + state.window + state.device + JSON.stringify(state.tables);
+        const data = await r.json(), sig = JSON.stringify({ ...data, now: 0 }) + apiQuery() + JSON.stringify(state.tables);
         state.data = data;
         if (sig !== state.sig || force) { state.sig = sig; paint(); } else tickStatus();
       } catch (e) {
         const st = $("#status"); st.className = "status stale"; st.lastChild.textContent = "Can't reach this page's server (" + e.message + "). Showing the last numbers.";
       } finally { clearTimeout(slow); $("#app").classList.remove("loading"); busy = false; }
     }
+    addEventListener("hashchange", () => location.reload());  // a pasted or edited address; our own changes use replaceState and do not fire this
     load(true);
     setInterval(load, 10000);
     setInterval(tickStatus, 1000);
