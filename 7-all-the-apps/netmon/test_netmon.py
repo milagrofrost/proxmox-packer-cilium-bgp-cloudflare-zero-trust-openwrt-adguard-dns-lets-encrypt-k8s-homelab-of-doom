@@ -15,6 +15,12 @@ import yaml
 MANIFEST = pathlib.Path(__file__).parent.parent / "netmon.yaml"
 
 
+def manifest_text(key):
+    for doc in yaml.safe_load_all(MANIFEST.read_text(encoding="utf-8")):
+        if doc and doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "code":
+            return doc["data"][key]
+
+
 def load():
     for doc in yaml.safe_load_all(MANIFEST.read_text(encoding="utf-8")):
         if doc and doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "code":
@@ -54,7 +60,7 @@ class Parsing(unittest.TestCase):
                          ("10.10.101.66", "desktop", 15, 8000, 1500))
         kinds = {k["kind"]: k for k in s["kinds"]}
         self.assertEqual(kinds["HTTPS"]["down"], 5100)
-        self.assertIn("IP 0", kinds)  # traffic with no recognised kind still shows
+        self.assertIn("Other", kinds)  # traffic with no recognised kind still shows
 
     def test_biggest_first(self):
         s = n.summarize(NLBW, {})
@@ -69,44 +75,90 @@ class Parsing(unittest.TestCase):
         self.assertEqual(n.daily(None, True), [])
         self.assertEqual(n.daily({"interfaces": []}, True), [])
 
-    def test_size(self):
-        self.assertEqual(n.size(999), "999 B")
-        self.assertEqual(n.size(1500), "1.5 KB")
-        self.assertEqual(n.size(2_000_000_000_000), "2.0 TB")
 
 
-class Page(unittest.TestCase):
+class PageFile(unittest.TestCase):
+    def test_the_javascript_is_valid(self):
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = re.search(r"<script>(.*)</script>", manifest_text("page.html"), re.S).group(1)
+        path = pathlib.Path(tempfile.mkdtemp()) / "page.js"
+        path.write_text(script, encoding="utf-8")
+        done = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_page_reads_only_what_the_api_sends(self):
+        # The fields the page uses, as a contract: renaming one in the code must be noticed here.
+        live = n.live_summary(Live().three(), {}, 1040)
+        for key in ("ready", "series", "rate", "peak", "total", "open", "devices", "places", "span", "window", "interval", "device"):
+            self.assertIn(key, live)
+        for key in ("down", "up", "t"):
+            self.assertIn(key, live["series"][0])
+        for key in ("ip", "name", "conns", "down", "up", "spark"):
+            self.assertIn(key, live["devices"][0])
+        for key in ("remote", "kind", "extra", "ports", "who", "down", "up"):
+            self.assertIn(key, live["places"][0])
+        snap = n.snapshot(Snapshot().state(), live, 1040)
+        for key in ("now", "updated", "notices", "windows", "month", "live"):
+            self.assertIn(key, snap)
+        for key in ("devices", "kinds", "wan", "lan", "total"):
+            self.assertIn(key, snap["month"])
+
+
+class Snapshot(unittest.TestCase):
     def state(self, nlbw=NLBW):
         raw = {"nlbw": nlbw, "vnstat": {"eth1": VNSTAT, "br-lan": None}, "leases": LEASES}
         return {"data": n.build(raw), "at": 1000.0, "error": None}
 
-    def test_shows_devices_and_names(self):
-        page = n.render(self.state(), now=1030)
-        self.assertIn("desktop", page)
-        self.assertIn("10.10.101.120", page)
-        self.assertIn("Updated 30 seconds ago", page)
+    def live(self, **extra):
+        return {"ready": True, "error": None, "problems": [], "dns_error": None, **extra}
 
-    def test_names_are_escaped(self):
-        raw = {"nlbw": NLBW, "vnstat": {}, "leases": "1 aa 10.10.101.66 <script>x</script> 01\n"}
-        page = n.render({"data": n.build(raw), "at": 1.0, "error": None}, now=2)
-        self.assertNotIn("<script>x", page)
+    def test_month_has_devices_names_kinds_and_days(self):
+        m = n.snapshot(self.state(), self.live(), 1030)["month"]
+        self.assertEqual(m["devices"][0]["name"], "desktop")
+        self.assertEqual({k["kind"] for k in m["kinds"]}, {"HTTPS", "QUIC", "Other"})  # unrecognised traffic is not called "IP 0"
+        self.assertEqual(m["wan"][0]["date"], "2026-12-19")
+        self.assertEqual(m["lan"], [])
+        self.assertEqual((m["total"]["down"], m["total"]["up"]), (8110, 1560))
 
-    def test_empty_counter_is_called_out(self):
-        page = n.render(self.state({"columns": COLUMNS, "data": []}), now=1030)
-        self.assertIn("nlbwmon restart", page)
+    def test_one_device_gets_its_own_kinds_and_totals(self):
+        m = n.snapshot(self.state(), self.live(), 1030, "10.10.101.120")["month"]
+        self.assertEqual({k["kind"] for k in m["kinds"]}, {"HTTPS", "Other"})
+        self.assertEqual((m["total"]["down"], m["total"]["up"]), (110, 60))
+        self.assertEqual(len(m["devices"]), 2)  # the list itself stays whole, so you can pick another device
 
-    def test_router_down_keeps_old_numbers_and_says_so(self):
-        s = self.state()
-        s["error"] = "timed out"
-        page = n.render(s, now=1000 + 3 * 3600)
-        self.assertIn("Can't read the router: timed out", page)
-        self.assertIn("3.0 hours ago", page)
-        self.assertIn("desktop", page)
+    def test_no_notices_when_all_is_well(self):
+        self.assertEqual(n.snapshot(self.state(), self.live(), 1030)["notices"], [])
+
+    def test_an_empty_counter_is_called_out(self):
+        notices = n.snapshot(self.state({"columns": COLUMNS, "data": []}), self.live(), 1030)["notices"]
+        self.assertTrue(any("nlbwmon restart" in x for x in notices))
+
+    def test_router_down_says_why_and_how_old_the_numbers_are(self):
+        state = self.state()
+        state["error"] = "timed out"
+        notices = n.snapshot(state, self.live(), 1000 + 3 * 3600)["notices"]
+        self.assertIn("Can't read the router: timed out. The monthly numbers are from 3.0 hours ago.", notices)
+        self.assertIsNotNone(n.snapshot(state, self.live(), 1000)["month"])  # the old numbers are still sent
 
     def test_before_the_first_answer(self):
-        page = n.render({"error": "refused"}, now=1)
-        self.assertIn("Can't read the router", page)
-        self.assertIn("Nothing yet", page)
+        snap = n.snapshot({"error": "refused"}, {"ready": False, "error": None}, 1)
+        self.assertIsNone(snap["month"])
+        self.assertEqual(snap["notices"], ["Can't read the router: refused."])
+
+    def test_live_problems_become_notices(self):
+        live = self.live(error="no table", dns_error="no log", problems=["Bad: 'x' is not an address range"])
+        notices = n.snapshot(self.state(), live, 1030)["notices"]
+        self.assertEqual(len(notices), 3)
+        self.assertTrue(any("connection table" in x for x in notices) and any("DNS log" in x for x in notices))
+
+    def test_everything_is_json(self):
+        import json
+        json.dumps(n.snapshot(self.state(), self.live(), 1030))
 
 
 TCP = ("ipv4     2 tcp      6 300 ESTABLISHED src=10.10.101.66 dst=93.184.216.34 sport=5000 dport=443 packets=5 bytes={up} "
@@ -159,19 +211,96 @@ class Live(unittest.TestCase):
         n.step_live(live, n.parse_conntrack(self.table(10, 1000)), 1020 + n.WINDOW + 40)
         self.assertEqual(n.live_summary(live, {}, 1400)["devices"], [])
 
-    def test_page_shows_live_and_waiting_states(self):
+    def test_not_ready_before_the_second_reading(self):
         live = {}
-        waiting = n.render({"error": None}, now=1, live=n.live_summary(live, {}, 1))
-        self.assertIn("first reading", waiting)
+        self.assertFalse(n.live_summary(live, {}, 1)["ready"])
         n.step_live(live, n.parse_conntrack(self.table(100, 900)), 1000)
-        n.step_live(live, n.parse_conntrack(self.table(150, 1900)), 1020)
-        page = n.render(Page().state(), now=1030, live=n.live_summary(live, {"10.10.101.66": "desktop"}, 1030))
-        self.assertIn("Right now: devices", page)
-        self.assertIn("93.184.216.34", page)
+        self.assertEqual(n.live_summary(live, {}, 1000)["series"], [])
 
-    def test_rate(self):
-        self.assertEqual(n.rate(1_250_000, 10), "1.0 Mbit/s")
-        self.assertEqual(n.rate(1000, 10), "1 kbit/s")
+    def three(self, hosts=None):
+        live = {}
+        for t, (up, down) in ((1000, (0, 0)), (1020, (1000, 20000)), (1040, (1500, 30000))):
+            n.step_live(live, n.parse_conntrack(self.table(up, down)), t)
+        return live
+
+    def test_every_reading_becomes_a_rate_in_bits_per_second(self):
+        view = n.live_summary(self.three(), {}, 1040)
+        self.assertEqual([p["t"] for p in view["series"]], [1020, 1040])
+        # 20,000 bytes down over 20 s is 8,000 bit/s. The UDP flow never grows, so it adds nothing after the first reading.
+        self.assertEqual(view["series"][0]["down"], 8000)
+        self.assertEqual(view["series"][1]["down"], 4000)
+        self.assertEqual(view["rate"]["down"], round((view["series"][0]["down"] + view["series"][1]["down"]) / 2))
+        self.assertEqual(view["peak"]["down"], max(p["down"] for p in view["series"]))
+        self.assertEqual(view["total"]["down"], 30000)
+
+    def test_a_device_gets_its_own_chart_totals_and_places(self):
+        view = n.live_summary(self.three(), {}, 1040, device="10.10.101.66")
+        self.assertEqual(view["device"], "10.10.101.66")
+        self.assertEqual(view["total"]["down"], 30000)
+        self.assertEqual([p["remote"] for p in view["places"]], ["93.184.216.34"])
+        self.assertEqual(view["open"], 1)
+        self.assertEqual(view["devices"], n.live_summary(self.three(), {}, 1040)["devices"])  # the list of devices stays whole
+
+    def test_each_device_has_a_small_trend(self):
+        d = n.live_summary(self.three(), {}, 1040)["devices"][0]
+        self.assertEqual(len(d["spark"]), 2)
+        self.assertEqual(len(n.spark(list(range(100)))), 24)
+        self.assertEqual(n.spark([1.4, 2.6]), [1, 3])
+
+    def test_a_shorter_range_leaves_out_older_readings(self):
+        live = self.three()
+        self.assertEqual(len(n.live_summary(live, {}, 1040, window=300)["series"]), 2)
+        self.assertEqual(len(n.live_summary(live, {}, 1040, window=30)["series"]), 2)
+        self.assertEqual(len(n.live_summary(live, {}, 1040 + 29, window=30)["series"]), 1)
+
+    def test_history_keeps_an_hour_and_the_biggest_places_per_reading(self):
+        live = {}
+        n.step_live(live, [], 0)
+        for i in range(1, 400):
+            n.step_live(live, n.parse_conntrack(self.table(i, i * 10)), i * 20)
+        self.assertLessEqual(live["samples"][-1]["t"] - live["samples"][0]["t"], n.HISTORY)
+        with mock.patch.object(n, "DEST_KEEP", 1):
+            second = lambda up, down: TCP.format(up=up, down=down).replace("93.184.216.34", "93.184.216.99").replace("5000", "5001")
+            before = {}
+            n.step_live(before, n.parse_conntrack(self.table(0, 0) + "\n" + second(0, 0)), 0)
+            n.step_live(before, n.parse_conntrack(self.table(10, 5000) + "\n" + second(10, 3000)), 20)
+            kept = before["samples"][-1]
+            self.assertEqual(list(kept["dest"]), ["93.184.216.34|443|TCP"])  # only the biggest place is remembered
+            self.assertEqual(sum(v["down"] for v in kept["ip"].values()), 8000)  # but the device totals count both
+
+
+class Serving(unittest.TestCase):
+    def test_the_page_and_the_api_are_served(self):
+        import http.client
+        import json
+        import threading
+        from http.server import ThreadingHTTPServer
+        page = pathlib.Path(tempfile.mkdtemp()) / "page.html"
+        page.write_text("<!doctype html><title>x</title>", encoding="utf-8")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), n.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.object(n, "PAGE", str(page)), mock.patch.dict(n.STATE, {}, clear=True), mock.patch.dict(n.LIVE, {}, clear=True):
+                def get(path):
+                    c = http.client.HTTPConnection("127.0.0.1", server.server_address[1])
+                    c.request("GET", path)
+                    r = c.getresponse()
+                    out = r.status, r.getheader("Content-Type"), r.read()
+                    c.close()
+                    return out
+                self.assertEqual(get("/health")[0], 200)
+                status, kind, body = get("/")
+                self.assertEqual((status, kind.split(";")[0], body), (200, "text/html", b"<!doctype html><title>x</title>"))
+                status, kind, body = get("/api?window=900&device=10.10.101.66")
+                self.assertEqual((status, kind), (200, "application/json"))
+                self.assertFalse(json.loads(body)["live"]["ready"])
+                self.assertEqual(get("/api?window=nonsense&device=<script>")[0], 200)  # junk is ignored, not an error
+                self.assertEqual(get("/nothing")[0], 404)
+            with mock.patch.object(n, "PAGE", str(page.parent / "missing.html")):
+                self.assertEqual(get("/")[0], 500)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class Ranges(unittest.TestCase):
