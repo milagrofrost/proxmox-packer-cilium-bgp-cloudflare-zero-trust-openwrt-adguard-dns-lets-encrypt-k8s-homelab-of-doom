@@ -7,7 +7,7 @@
 # they are; if nlbwmon has stopped counting (it once did, for months) the page says so.
 #
 # What the router allows: the `netmon` login in /etc/config/rpcd with /usr/share/rpcd/acl.d/netmon.json may only run
-# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack` and read /tmp/dhcp.leases. Both files live on the router and are set up by
+# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack`, `tail -c 200000` of AdGuard Home's DNS log and read /tmp/dhcp.leases. Both files live on the router and are set up by
 # hand; see 0-dependencies/openwrt.md. The pod talks to https://10.10.101.1 and does not check its certificate,
 # which is the router's own.
 #
@@ -15,8 +15,10 @@
 #   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
 #   kubectl -n netmon rollout restart deploy/deploy
 #
-# Naming addresses: the "ranges" ConfigMap below holds your own named address ranges (see the example there). Common
-# ones (Apple, Google, Cloudflare, public DNS) are built in.
+# Naming addresses in "where it went", best first: a range you named (the "ranges" ConfigMap below, see the example
+# there), then the name a device asked DNS for (read from the tail of AdGuard Home's query log on the router, so a
+# name is known once a device has looked it up after this pod started), then the common built-in ranges (Apple,
+# Google, Cloudflare, public DNS), then the bare address.
 #
 # Page: https://netmon.frostbit.in, behind the Cloudflare Access sign-in. It lists every device on the network,
 # so it must stay behind it. The tests are in netmon/.
@@ -49,15 +51,17 @@ data:
     Every minute it logs in to the router's web service (rpcd) as a read-only user, runs nlbwmon's and vnstat's
     read-only JSON commands, and keeps the answer in memory. The page is drawn from that copy, so many visitors
     cost the router nothing. The router decides what this user may run (/usr/share/rpcd/acl.d/netmon.json there):
-    only `nlbw -c json ...`, `vnstat --json ...`, reading /tmp/dhcp.leases and `cat /proc/net/nf_conntrack`.
+    only `nlbw -c json ...`, `vnstat --json ...`, reading /tmp/dhcp.leases, `cat /proc/net/nf_conntrack` and `tail -c 200000` of AdGuard Home's DNS log.
 
     If the router can't be reached, the last good copy stays on the page and says how old it is.
     """
+    import base64
     import html
     import ipaddress
     import json
     import os
     import ssl
+    import struct
     import sys
     import threading
     import time
@@ -70,6 +74,8 @@ data:
     PASSWORD = os.environ.get("ROUTER_PASSWORD", "")
     EVERY = int(os.environ.get("EVERY", "60"))
     LIVE_EVERY = int(os.environ.get("LIVE_EVERY", "20"))  # how often the router's open connections are read
+    DNS_EVERY = int(os.environ.get("DNS_EVERY", "30"))  # how often AdGuard Home's DNS log is read
+    DNS_KEEP = int(os.environ.get("DNS_KEEP", "50000"))  # how many address-to-name pairs to remember
     RANGES_FILE = os.environ.get("RANGES_FILE", "/ranges/ranges.json")  # your own named address ranges
     WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the "right now" section covers
     PORT = int(os.environ.get("PORT", "8080"))
@@ -244,7 +250,7 @@ data:
         live.update(seen=current, conns=conns, ready=True, at=now)
 
 
-    def live_summary(live, hosts, now, ranges=()):
+    def live_summary(live, hosts, now, ranges=(), dns=None):
         """The last WINDOW seconds, added up per device and per place the traffic went."""
         if not live.get("ready"):
             return {"ready": False, "error": live.get("error")}
@@ -260,12 +266,23 @@ data:
                 d["up"] += v["up"]
                 d["who"].update(v["who"])
         rows = [{"ip": ip, "name": hosts.get(ip, ""), "conns": live["conns"].get(ip, 0), **v} for ip, v in devices.items()]
-        # An address in a named range joins that range's row, whatever its port; any other stays one row per address and port.
+        # What an address is called, best first: a range you named, the name a device asked DNS for, a built-in range.
+        # Addresses with the same name join one row, whatever their port; any other stays one row per address and port.
+        dns = dns or {}
         grouped = {}
         for key, v in dests.items():
             remote, port, proto = key.split("|")
-            label = label_for(remote, ranges)
-            g = grouped.setdefault(label or key, {"remote": label or remote, "named": bool(label), "ports": {}, "who": {}, "down": 0, "up": 0})
+            mine, name, common = label_for(remote, ranges, "mine"), dns.get(remote), label_for(remote, ranges, "common")
+            if mine:
+                group, show, kind = "R" + mine, mine, "range"
+            elif name:
+                group, show, kind = "N" + name, name, "dns"
+            elif common:
+                group, show, kind = "R" + common, common, "range"
+            else:
+                group, show, kind = "A" + key, remote, "ip"
+            g = grouped.setdefault(group, {"remote": show, "kind": kind, "addresses": {}, "ports": {}, "who": {}, "down": 0, "up": 0})
+            g["addresses"][remote] = 1
             g["ports"][f"{proto} {port}"] = 1
             g["who"].update(v["who"])
             g["down"] += v["down"]
@@ -274,12 +291,66 @@ data:
         for g in grouped.values():
             who = sorted(hosts.get(ip) or ip for ip in g["who"])
             ports = list(g["ports"])
-            places.append({"remote": g["remote"], "named": g["named"],
+            addresses = list(g["addresses"])
+            places.append({"remote": g["remote"], "kind": g["kind"],
+                           "extra": addresses[0] + (f" +{len(addresses) - 1}" if len(addresses) > 1 else "") if g["kind"] == "dns" else "",
                            "ports": ", ".join(ports[:3]) + (" and more" if len(ports) > 3 else ""),
                            "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""), "down": g["down"], "up": g["up"]})
         by_size = lambda x: -(x["down"] + x["up"])
-        return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []), "span": max(1, min(WINDOW, now - live["since"])),
+        return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []), "dns_error": live.get("dns_error"), "dns_known": len(dns), "span": max(1, min(WINDOW, now - live["since"])),
                 "devices": sorted(rows, key=by_size)[:15], "places": sorted(places, key=by_size)[:15]}
+
+
+    def dns_addresses(answer):
+        """The addresses in one DNS answer, as AdGuard Home stores it (base64 of the answer a client received)."""
+        try:
+            data = base64.b64decode(answer)
+            questions, answers = struct.unpack(">HH", data[4:8])
+
+            def skip(pos):
+                while True:
+                    length = data[pos]
+                    if length == 0:
+                        return pos + 1
+                    if length & 0xC0 == 0xC0:
+                        return pos + 2
+                    pos += 1 + length
+
+            pos = 12
+            for _ in range(questions):
+                pos = skip(pos) + 4
+            found = []
+            for _ in range(answers):
+                pos = skip(pos)
+                kind, _, _, size = struct.unpack(">HHIH", data[pos:pos + 10])
+                pos += 10
+                value = data[pos:pos + size]
+                pos += size
+                if kind == 1 and size == 4:
+                    found.append(str(ipaddress.IPv4Address(value)))
+                elif kind == 28 and size == 16:
+                    found.append(str(ipaddress.IPv6Address(value)))
+            return found
+        except (ValueError, IndexError, TypeError, struct.error):
+            return []
+
+
+    def learn_names(text, known):
+        """Remember which name each address was given out for, from the tail of AdGuard Home's query log (one JSON
+        object per line, oldest first). `known` is {address: name}; the newest answer wins, and the oldest pairs are
+        forgotten once there are more than DNS_KEEP. A cut-off first line is skipped."""
+        for line in text.splitlines():
+            try:
+                entry = json.loads(line)
+                name = str(entry.get("QH", "")).rstrip(".").lower()
+                found = dns_addresses(entry.get("Answer", "")) if name else []
+            except (ValueError, AttributeError):
+                continue
+            for address in found:
+                known.pop(address, None)  # so it moves to the newest end
+                known[address] = name
+        while len(known) > DNS_KEEP:
+            del known[next(iter(known))]
 
 
     # Well-known owners of address ranges, so "where it went" can say Apple instead of 17.253.119.202. Not a complete
@@ -297,7 +368,7 @@ data:
 
 
     def load_ranges(path=None):
-        """[(network, label)], the most specific range first, and yours before the common ones when equally specific.
+        """[(network, label, is_yours)], the most specific range first, and yours before the common ones when equally specific.
         A bad line in your file is skipped and reported, so one typo can't hide the rest."""
         mine, problems = [], []
         try:
@@ -312,20 +383,23 @@ data:
         for label, cidrs in wanted.items():
             for cidr in cidrs if isinstance(cidrs, list) else [cidrs]:
                 try:
-                    mine.append((ipaddress.ip_network(str(cidr), strict=False), str(label)))
+                    mine.append((ipaddress.ip_network(str(cidr), strict=False), str(label), True))
                 except ValueError:
                     problems.append(f"{label}: '{cidr}' is not an address range")
-        common = [(ipaddress.ip_network(c), label) for label, cidrs in COMMON.items() for c in cidrs]
+        common = [(ipaddress.ip_network(c), label, False) for label, cidrs in COMMON.items() for c in cidrs]
         return sorted(mine + common, key=lambda r: -r[0].prefixlen), problems
 
 
-    def label_for(address, ranges):
-        """The name of the most specific range holding this address, or None."""
+    def label_for(address, ranges, kind=None):
+        """The name of the most specific range holding this address, or None. kind "mine" or "common" looks at only
+        your ranges or only the built-in ones."""
         try:
             ip = ipaddress.ip_address(address)
         except ValueError:
             return None
-        for network, label in ranges:
+        for network, label, yours in ranges:
+            if kind == "mine" and not yours or kind == "common" and yours:
+                continue
             if ip.version == network.version and ip in network:
                 return label
         return None
@@ -386,6 +460,8 @@ data:
         if not live:
             return ""
         error = f"<p class=bad>Can't read the connection table: {esc(live['error'])}</p>" if live.get("error") else ""
+        if live.get("dns_error"):
+            error += f"<p class=bad>Can't read the DNS log, so addresses show without names: {esc(live['dns_error'])}</p>"
         error += "".join(f"<p class=bad>Ignored in your ranges: {esc(p)}</p>" for p in live.get("problems", []))
         if not live["ready"]:
             return error + "<section><h2>Right now</h2><p class=note>Taking the first reading. Numbers appear after the next one.</p></section>"
@@ -395,11 +471,13 @@ data:
             return error + f"<section><h2>Right now</h2><p class=note>Nothing moved in the last {minutes}.</p></section>"
         down, up = (lambda r: f'{size(r["down"])} <small>{rate(r["down"], span)}</small>'), (lambda r: f'{size(r["up"])} <small>{rate(r["up"], span)}</small>')
         who = lambda r: esc(r["name"] or r["ip"]) + (f' <small>{esc(r["ip"])}</small>' if r["name"] else "")
+        where = lambda r: (f"<b>{esc(r['remote'])}</b>" if r["kind"] == "range" else
+                           esc(r["remote"]) + (f" <small>{esc(r['extra'])}</small>" if r["extra"] else ""))
         out = error + section("Right now: devices", f"Internet traffic in the last {minutes}, from the router's open connections. Only connections open at a reading are seen, so very short ones can be missed.",
                               ["Device", "Open", "Down", "Up"], rows_html(live["devices"], [who, lambda r: r["conns"], down, up]))
-        out += section("Right now: where it went", f"The same {minutes}, by the address at the other end. Addresses in a named range (bold) are added together.",
+        out += section("Right now: where it went", f"The same {minutes}, by the address at the other end. Names are what the devices asked DNS for; a range you named is bold. Addresses with one name are added together.",
                        ["Address", "Port", "From", "Down", "Up"],
-                       rows_html(live["places"], [lambda r: f"<b>{esc(r['remote'])}</b>" if r["named"] else esc(r["remote"]),
+                       rows_html(live["places"], [where,
                                                   lambda r: esc(r["ports"]), lambda r: esc(r["who"]), down, up]))
         return out
 
@@ -472,6 +550,7 @@ data:
 
 
     RANGES = []
+    DNS = {}
 
 
     def poll_live():
@@ -492,6 +571,24 @@ data:
             print("connection table unreadable:", error, flush=True)
 
 
+    def poll_names():
+        try:
+            text = run(login(), "/usr/bin/tail", "-c", "200000", "/var/adguardhome/data/querylog.json")
+            with LOCK:
+                learn_names(text, DNS)
+                LIVE["dns_error"] = None
+        except Exception as error:
+            with LOCK:
+                LIVE["dns_error"] = str(error)[:200]
+            print("DNS log unreadable:", error, flush=True)
+
+
+    def names_loop():
+        while True:
+            poll_names()
+            time.sleep(DNS_EVERY)
+
+
     def loop():
         while True:
             poll()
@@ -509,7 +606,7 @@ data:
             with LOCK:
                 state = dict(STATE)
                 now = time.time()
-                live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now, RANGES)
+                live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now, RANGES, DNS)
             path = self.path.split("?")[0]
             if path == "/health":
                 kind, body = "text/plain", b"ok"
@@ -543,6 +640,7 @@ data:
         threading.Thread(target=reload_on_change, daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
         threading.Thread(target=live_loop, daemon=True).start()
+        threading.Thread(target=names_loop, daemon=True).start()
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
 ---
 # Names for address ranges, so "where it went" says what an address belongs to. One entry per name, each with

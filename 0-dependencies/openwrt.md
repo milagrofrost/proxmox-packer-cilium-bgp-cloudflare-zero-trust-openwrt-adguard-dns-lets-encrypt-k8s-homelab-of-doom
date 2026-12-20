@@ -112,5 +112,6 @@ restart it. The cause was not found.
   `list read 'netmon'`. The password goes only into the cluster's `router` Secret (`kubectl -n netmon create secret ...`).
 - `/usr/share/rpcd/acl.d/netmon.json` lets that login run only `/usr/sbin/nlbw -c json *` and
   `/usr/bin/vnstat --json *`, `/bin/cat /proc/net/nf_conntrack` (the live connections; `file read` stops at 4 KB, so it is run
-  with `cat`), and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
+  with `cat`), `/usr/bin/tail -c 200000 /var/adguardhome/data/querylog.json` (the newest DNS lookups, so the page can
+  name addresses; 200000 is about the most one call returns) and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
 - Check: logging in with an empty password must fail, and `nlbw -c commit` or `ls` through it must be refused.
