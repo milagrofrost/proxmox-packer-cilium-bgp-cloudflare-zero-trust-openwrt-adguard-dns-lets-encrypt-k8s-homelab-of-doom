@@ -110,6 +110,11 @@ spec:
           value: "365"
         - name: PUBLIC_DASHBOARD
           value: "TRUE"
+        # Traffic arrives over https at speed.frostbit.in but reaches the pod as plain http.
+        # Without this, the chart script is linked as http:// and the browser blocks it
+        # (mixed content), so the graphs stay empty.
+        - name: FORCE_HTTPS
+          value: "true"
         ports:
         - containerPort: 80
         volumeMounts:
