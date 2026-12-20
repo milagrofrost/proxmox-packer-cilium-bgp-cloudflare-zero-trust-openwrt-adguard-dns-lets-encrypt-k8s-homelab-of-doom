@@ -7,6 +7,9 @@
 #   - every 20 seconds: the totals netifyd keeps per device and app (a small service on the router, router/netify-tally.py
 #     here, reads netifyd's socket); the growth is what each app moved, and the server names netifyd read out of
 #     the connections name the addresses in "where it went"
+#   - every minute: what devices announce about themselves (router/device-facts.py here, a small service on the router
+#     listening for mDNS, SSDP and DHCP requests), plus the ARP table, to describe each device ("iMac (iMac16,2)",
+#     "Printer (Brother HL-3170CDW series)", "Android 14") next to its name
 #   - every 30 seconds: the newest lines of AdGuard Home's DNS log, so addresses can be shown by name
 # The page (page.html below) draws it: a headline download rate, tiles, a throughput chart, apps, devices and where
 # their traffic went, the month so far and totals by day. Pick a time range (5 minutes, 15 minutes, 1 hour) and a
@@ -17,7 +20,7 @@
 #
 # What the router allows: the `netmon` login in /etc/config/rpcd with /usr/share/rpcd/acl.d/netmon.json may only run
 # `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack`, `cat /var/run/netmon/netify.json`,
-# `tail -c 200000` of AdGuard Home's DNS log and read /tmp/dhcp.leases. The login, netifyd and the service that writes
+# `cat /var/run/netmon/devices.json`, `cat /proc/net/arp`, `tail -c 200000` of AdGuard Home's DNS log and read /tmp/dhcp.leases. The login, netifyd and the service that writes
 # netify.json are all set up by hand on the router; see 0-dependencies/openwrt.md.
 # The pod talks to https://10.10.101.1 and does not check its certificate, which is the router's own.
 #
@@ -25,6 +28,12 @@
 # there), then the name netifyd read from the connection, then the name a device asked DNS for (known once a device
 # has looked it up after this pod started), then the common built-in ranges (Apple, Google, Cloudflare, public DNS),
 # then the bare address.
+#
+# Your own names and notes for devices (optional), created by hand and kept out of this public repo because they may
+# hold personal names. A key is an address or a MAC address; a value is a name or {"name": ..., "note": ...}. Yours beat
+# every other source. A bad entry is skipped and shown on the page. A change applies within a minute or two.
+#   kubectl -n netmon create configmap devices --from-file=devices.json=./devices.json   (use `kubectl create ... -o yaml | kubectl apply -f -` to update)
+#   {"10.10.101.168": {"name": "Alex's iPad", "note": "kids' room"}, "aa:bb:cc:dd:ee:ff": "Garage door opener"}
 #
 # Secret, created by hand after the apply and never committed. Without it the page shows "Can't read the router".
 #   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
@@ -68,6 +77,7 @@ data:
     """
     import base64
     import ipaddress
+    import re
     import json
     import os
     import ssl
@@ -88,6 +98,8 @@ data:
     DNS_EVERY = int(os.environ.get("DNS_EVERY", "30"))  # how often AdGuard Home's DNS log is read
     DNS_KEEP = int(os.environ.get("DNS_KEEP", "50000"))  # how many address-to-name pairs to remember
     RANGES_FILE = os.environ.get("RANGES_FILE", "/ranges/ranges.json")  # your own named address ranges
+    LABELS_FILE = os.environ.get("LABELS_FILE", "/devices/devices.json")  # your own names and notes for devices
+    FACTS_EVERY = int(os.environ.get("FACTS_EVERY", "60"))  # how often what devices announce is read from the router
     WINDOW = int(os.environ.get("WINDOW", "300"))  # seconds the page's "right now" covers until you pick another
     WINDOWS = (300, 900, 3600)  # the time ranges the page offers
     HISTORY = max(WINDOWS)  # seconds of readings kept in memory (a restart starts again)
@@ -97,6 +109,7 @@ data:
     WAN = os.environ.get("WAN_IF", "eth1")  # what the provider sees
     LAN = os.environ.get("LAN_IF", "br-lan")  # the home side of the router
     NO_SESSION = "0" * 32
+    MAC = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
     # The router's certificate is its own, and the address is on the home network.
     CONTEXT = ssl.create_default_context()
@@ -141,7 +154,11 @@ data:
             leases = rpc(session, "file", "read", {"path": "/tmp/dhcp.leases"}).get("data", "")
         except Exception:
             leases = ""
-        return {"nlbw": nlbw, "vnstat": days, "leases": leases}
+        try:  # devices with a fixed address or none in the lease file still show up here
+            arp = run(session, "/bin/cat", "/proc/net/arp")
+        except Exception:
+            arp = ""
+        return {"nlbw": nlbw, "vnstat": days, "leases": leases, "arp": arp}
 
 
     # ---------- turning the answers into rows ----------
@@ -157,6 +174,21 @@ data:
             part = line.split()
             if len(part) >= 4 and part[3] != "*":
                 found[part[2]] = part[3]
+        return found
+
+
+    def lease_macs(leases):
+        """{ip: mac} from dnsmasq's lease file, named or not."""
+        return {part[2]: part[1].lower() for part in (line.split() for line in leases.splitlines()) if len(part) >= 4}
+
+
+    def arp_macs(table):
+        """{ip: mac} for the devices the router currently has a complete ARP entry for."""
+        found = {}
+        for line in table.splitlines()[1:]:
+            part = line.split()
+            if len(part) >= 4 and part[2] == "0x2" and MAC.match(part[3].lower()):
+                found[part[0]] = part[3].lower()
         return found
 
 
@@ -307,7 +339,7 @@ data:
             samples.popleft()
 
 
-    def live_summary(live, hosts, now, ranges=(), dns=None, window=WINDOW, device=None):
+    def live_summary(live, hosts, now, ranges=(), dns=None, window=WINDOW, device=None, abouts=None):
         """The last `window` seconds: a rate for every reading (for the chart), each device with a small trend, and the
         places the traffic went. With `device` set (an address), the chart, totals and places are only that device's."""
         if not live.get("ready"):
@@ -334,7 +366,7 @@ data:
                         w[0] += d_down
                         w[1] += d_up
         trend = {ip: [sum(s["ip"].get(ip, {"down": 0, "up": 0}).values()) * 8 / s["dt"] for s in samples] for ip in devices}
-        rows = [{"ip": ip, "name": hosts.get(ip, ""), "conns": live["conns"].get(ip, 0), "spark": spark(trend[ip]), **v}
+        rows = [{"ip": ip, "name": hosts.get(ip, ""), "about": (abouts or {}).get(ip, ""), "conns": live["conns"].get(ip, 0), "spark": spark(trend[ip]), **v}
                 for ip, v in devices.items()]
         # What an address is called, best first: a range you named, the name a device asked DNS for, a built-in range.
         # Addresses with the same name join one row, whatever their port; any other stays one row per address and port.
@@ -399,7 +431,8 @@ data:
                 "total": total, "open": live["conns"].get(device, 0) if device else sum(live["conns"].values()),
                 "devices": sorted(rows, key=by_size)[:20], "places": sorted(places, key=by_size)[:15],
                 "apps": app_rows, "apps_ready": live.get("apps_at") is not None,
-                "apps_error": live.get("netify_error")}
+                "apps_error": live.get("netify_error"), "facts_error": live.get("facts_error"),
+                "label_problems": live.get("label_problems", [])}
 
 
     def dns_addresses(answer):
@@ -510,10 +543,110 @@ data:
         hosts = names(raw["leases"])
         return {
             "hosts": hosts,
+            "macs": {**arp_macs(raw.get("arp", "")), **lease_macs(raw["leases"])},
             **summarize(raw["nlbw"], hosts),
             "wan": daily(raw["vnstat"].get(WAN), True),
             "lan": daily(raw["vnstat"].get(LAN), False),
         }
+
+
+    # ---------- what a device is ----------
+    # Only prefixes this network proved or that are certain; the general vendor list is too broad to help.
+    VENDOR = {"bc:24:11": "Proxmox VM", "b8:27:eb": "Raspberry Pi", "dc:a6:32": "Raspberry Pi", "e4:5f:01": "Raspberry Pi",
+              "d8:3a:dd": "Raspberry Pi", "28:cd:c1": "Raspberry Pi", "2c:cf:67": "Raspberry Pi", "34:85:84": "Aerohive access point"}
+    MODELS = (("AppleTV", "Apple TV"), ("iMac", "iMac"), ("MacBook", "MacBook"), ("Macmini", "Mac mini"), ("MacPro", "Mac Pro"),
+              ("Mac", "Mac"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("AudioAccessory", "HomePod"), ("Watch", "Apple Watch"))
+    PRINTING = {"_printer._tcp", "_ipp._tcp", "_ipps._tcp", "_pdl-datastream._tcp", "_scanner._tcp", "_uscan._tcp", "_uscans._tcp"}
+    KINDS = (("_googlecast._tcp", "Google Cast device"), ("_hap._tcp", "HomeKit accessory"), ("_esphomelib._tcp", "ESPHome device"),
+             ("_hue._tcp", "Hue bridge"), ("_spotify-connect._tcp", "Spotify speaker"), ("_airplay._tcp", "AirPlay device"),
+             ("_raop._tcp", "AirPlay speaker"), ("_homeassistant._tcp", "Home Assistant"), ("_workstation._tcp", "Computer"),
+             ("_rfb._tcp", "Computer"), ("_smb._tcp", "Computer"), ("_ssh._tcp", "Computer"), ("_sftp-ssh._tcp", "Computer"))
+
+
+    def load_labels(path=None):
+        """({key: {"name", "note"}}, problems). A key is an address or a MAC address; a value is a name, or
+        {"name": ..., "note": ...}. A bad entry is skipped and reported, like the ranges."""
+        labels, problems = {}, []
+        try:
+            with open(path or LABELS_FILE, encoding="utf-8") as f:
+                wanted = json.load(f)
+            if not isinstance(wanted, dict):
+                raise ValueError('it should be {"10.10.101.5": "Garage door", "aa:bb:cc:dd:ee:ff": {"name": "Matt\'s phone", "note": "iPhone 15"}}')
+        except OSError:
+            return {}, []
+        except ValueError as error:
+            return {}, [f"device labels file: {error}"]
+        for key, value in wanted.items():
+            k = str(key).strip().lower()
+            try:
+                k = str(ipaddress.ip_address(k))
+            except ValueError:
+                if not MAC.match(k):
+                    problems.append(f"'{key}' is neither an address nor a MAC address")
+                    continue
+            if isinstance(value, str):
+                value = {"name": value}
+            if not isinstance(value, dict) or not (str(value.get("name") or "").strip() or str(value.get("note") or "").strip()):
+                problems.append(f"'{key}' needs a name or a note")
+                continue
+            labels[k] = {"name": str(value.get("name") or "").strip()[:60], "note": str(value.get("note") or "").strip()[:100]}
+        return labels, problems
+
+
+    def model_name(model):
+        for prefix, name in MODELS:
+            if model.startswith(prefix):
+                return f"{name} ({model})"
+        return model
+
+
+    def about(mac, f):
+        """A short description of what a device is, from what it announced and from its MAC address. Cautious: a
+        guess is worded as a guess (a plain address means nothing was heard)."""
+        f = f or {}
+        services = set(f.get("services") or {})
+        parts = []
+        printing = services & PRINTING
+        if f.get("model"):
+            parts.append(model_name(f["model"]))
+        elif printing and services <= PRINTING | {"_http._tcp", "_http-alt._tcp", "_pdl-datastream._tcp"}:
+            parts.append("Printer" + (f" ({f['printer']})" if f.get("printer") else ""))
+        if not parts or "(" not in parts[0] and not parts[0].startswith("Printer"):
+            kind = next((label for service, label in KINDS if service in services), None)
+            if kind and kind not in parts:
+                parts.append(kind)
+        if not parts and f.get("ssdp"):
+            parts.append(f["ssdp"].split(" UPnP")[0].split("/")[0][:40] + " (UPnP)")
+        if f.get("os"):
+            parts.append(f["os"])
+        vendor = VENDOR.get((mac or "")[:8])
+        if vendor and vendor not in parts:
+            parts.append(vendor)
+        if mac and int(mac[:2], 16) & 2 and not vendor:
+            parts.append("random MAC")
+        return " · ".join(dict.fromkeys(p for p in parts if p))
+
+
+    def describe_devices(data, facts, labels):
+        """{ip: {"name", "about", "mac"}} for every device known by lease, by what it announced, or by your labels.
+        Name, best first: your label, the DHCP host name, the name it announced (friendly name, then mDNS host name)."""
+        macs = dict((data or {}).get("macs", {}))
+        leases = (data or {}).get("hosts", {})
+        by_mac = {}
+        for mac, f in facts.items():
+            by_mac[mac] = f
+            if f.get("ip") and f["ip"] not in macs:
+                macs[f["ip"]] = mac
+        ips = set(macs) | {k for k in labels if not MAC.match(k)} | set(leases)
+        out = {}
+        for ip in ips:
+            mac = macs.get(ip)
+            f = by_mac.get(mac)
+            mine = labels.get(ip) or labels.get(mac) or {}
+            name = mine.get("name") or leases.get(ip) or (f or {}).get("friendly") or (f or {}).get("host") or (f or {}).get("dhcp_host") or ""
+            description = " · ".join(p for p in (mine.get("note"), about(mac, f)) if p)
+            out[ip] = {"name": name, "about": description, "mac": mac or ""}
+        return out
 
 
     # ---------- the page ----------
@@ -539,13 +672,16 @@ data:
             out.append(f"Can't read the connection table, so Right now may be stale: {live['error']}")
         if live.get("apps_error"):
             out.append(f"Can't read the app names from the router (netifyd and its tally): {live['apps_error']}")
+        if live.get("facts_error"):
+            out.append(f"Can't read what devices announce about themselves (the router's device listener), so devices show without descriptions: {live['facts_error']}")
+        out += [f"Ignored in your device labels: {problem}" for problem in live.get("label_problems", [])]
         if live.get("dns_error"):
             out.append(f"Can't read the DNS log, so addresses show without names: {live['dns_error']}")
         out += [f"Ignored in your ranges: {problem}" for problem in live.get("problems", [])]
         return out
 
 
-    def snapshot(state, live, now, device=None):
+    def snapshot(state, live, now, device=None, info=None):
         """Everything the page draws, as one JSON-able answer. With `device`, the month's kinds and totals are that
         device's; the daily totals from vnstat are for the whole network either way."""
         data, month = state.get("data"), None
@@ -560,7 +696,9 @@ data:
                         for field in ("conns", "down", "up"):
                             k[field] += pair[field]
                 kinds = sorted(by_kind.values(), key=lambda x: -(x["down"] + x["up"]))
-            month = {"devices": data["devices"][:20], "kinds": kinds[:15], "wan": data["wan"][:14], "lan": data["lan"][:14],
+            devices = [{**d, "name": (info or {}).get(d["ip"], {}).get("name") or d["name"], "about": (info or {}).get(d["ip"], {}).get("about", "")}
+                       for d in data["devices"][:20]]
+            month = {"devices": devices, "kinds": kinds[:15], "wan": data["wan"][:14], "lan": data["lan"][:14],
                      "total": {"down": sum(d["down"] for d in mine), "up": sum(d["up"] for d in mine)}}
         return {"now": round(now), "updated": round(state["at"]) if state.get("at") else None,
                 "notices": notices(state, live, now), "windows": list(WINDOWS), "month": month, "live": live}
@@ -584,6 +722,7 @@ data:
 
     RANGES = []
     DNS = {}
+    LABELS = {}
 
 
     def poll_live():
@@ -593,6 +732,12 @@ data:
             if bad != LIVE.get("range_problems"):
                 print("ranges:", bad or "all fine", flush=True)
             LIVE["range_problems"] = bad
+            labels, label_bad = load_labels()
+            if label_bad != LIVE.get("label_problems"):
+                print("device labels:", label_bad or "all fine", flush=True)
+            LABELS.clear()
+            LABELS.update(labels)
+            LIVE["label_problems"] = label_bad
             text = run(login(), "/bin/cat", "/proc/net/nf_conntrack")
             flows = parse_conntrack(text)
             with LOCK:
@@ -615,6 +760,25 @@ data:
             with LOCK:
                 LIVE["netify_error"] = str(error)[:200]
             print("netifyd tally unreadable:", error, flush=True)
+
+
+    def poll_facts():
+        try:
+            doc = json.loads(run(login(), "/bin/cat", "/var/run/netmon/devices.json"))
+            if not isinstance(doc.get("devices"), dict):
+                raise ValueError("no devices in it")
+            with LOCK:
+                LIVE.update(facts=doc["devices"], facts_error=None)
+        except Exception as error:
+            with LOCK:
+                LIVE["facts_error"] = str(error)[:200]
+            print("device facts unreadable:", error, flush=True)
+
+
+    def facts_loop():
+        while True:
+            poll_facts()
+            time.sleep(FACTS_EVERY)
 
 
     def poll_names():
@@ -665,9 +829,11 @@ data:
                     device = None
                 with LOCK:
                     state, now = dict(STATE), time.time()
-                    live = live_summary(LIVE, (state.get("data") or {}).get("hosts", {}), now, RANGES, DNS,
-                                        window if window in WINDOWS else WINDOW, device)
-                kind, body = "application/json", json.dumps(snapshot(state, live, now, device)).encode()
+                    info = describe_devices(state.get("data"), LIVE.get("facts", {}), LABELS)
+                    live = live_summary(LIVE, {ip: i["name"] for ip, i in info.items() if i["name"]}, now, RANGES, DNS,
+                                        window if window in WINDOWS else WINDOW, device,
+                                        {ip: i["about"] for ip, i in info.items() if i["about"]})
+                kind, body = "application/json", json.dumps(snapshot(state, live, now, device, info)).encode()
             elif url.path == "/":
                 try:  # read each time, so a changed page shows without a restart
                     with open(PAGE, "rb") as f:
@@ -703,6 +869,7 @@ data:
         threading.Thread(target=loop, daemon=True).start()
         threading.Thread(target=live_loop, daemon=True).start()
         threading.Thread(target=names_loop, daemon=True).start()
+        threading.Thread(target=facts_loop, daemon=True).start()
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
   page.html: |
     <!doctype html>
@@ -819,6 +986,7 @@ data:
     .row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 0; }
     .row .name small { font-weight: 400; color: var(--ink-2); margin-left: 6px; }
     .row .tot { font-weight: 650; white-space: nowrap; width: 76px; text-align: right; flex: none; }
+    .row .about { color: var(--ink-2); font-size: 12.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row .bar { height: 8px; margin: 5px 0 3px; }
     .row .bar i { display: block; height: 100%; background: var(--s1); border-radius: 0 4px 4px 0; min-width: 2px; }
     .row .meta { display: flex; gap: 12px; color: var(--ink-2); font-size: 13px; }
@@ -1079,6 +1247,7 @@ data:
         const total = r.down + r.up, kids = [
           h("div", { class: "top" }, h("span", { class: "name" }, opts.title(r)), opts.spark ? h("span", { class: "sp-wrap" }, sparkline(r.spark || [], 64, 22)) : null,
             h("span", { class: "tot", text: fmt.bytes(total) })),
+          opts.about && opts.about(r) ? h("div", { class: "about", text: opts.about(r) }) : null,
           h("div", { class: "bar" }, h("i", { style: `width:${(100 * total) / max}%` })),
           h("div", { class: "meta" }, h("span", { text: "↓ " + fmt.bytes(r.down) }), h("span", { text: "↑ " + fmt.bytes(r.up) }), h("span", { text: opts.meta ? opts.meta(r) : "" })),
         ];
@@ -1142,8 +1311,8 @@ data:
             meta: (r) => r.who ? "from " + r.who : "", tipTitle: (r) => r.app, tipRows: (r) => [{ label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
           table: makeTable(["App", "How named", "From", "Down", "Up"], (live.apps || []).map((r) => [r.app, r.kind, r.who, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
         card($("#c-devices"), "Devices right now", "Who moved data in this range. Click one to look at only that device.", () => ({
-          chart: live.devices.length ? rankedRows(live.devices.slice(0, 12), { pick: true, spark: true, title: deviceTitle, meta: (r) => r.conns + " open", tipTitle: who }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
-          table: makeTable(["Device", "Address", "Down", "Up", "Open"], live.devices.map((r) => [r.name || "-", r.ip, fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
+          chart: live.devices.length ? rankedRows(live.devices.slice(0, 12), { pick: true, spark: true, title: deviceTitle, about: (r) => r.about, meta: (r) => r.conns + " open", tipTitle: who }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
+          table: makeTable(["Device", "Address", "About", "Down", "Up", "Open"], live.devices.map((r) => [r.name || "-", r.ip, r.about || "", fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
         card($("#c-places"), "Where it went", "By the name in the connection or in a DNS lookup. A grey tag is the app, or a range you named or a common provider.", () => ({
           chart: live.places.length ? rankedRows(live.places, { title: (r) => [r.remote, r.kind === "range" ? h("span", { class: "tag", text: "range" }) : null, r.app ? h("span", { class: "tag", text: r.app }) : null, r.extra ? h("small", { text: r.extra }) : null],
             meta: (r) => r.ports + (r.who ? " · from " + r.who : ""), tipTitle: (r) => r.remote, tipRows: (r) => [{ label: "Ports", value: r.ports }, { label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
@@ -1154,8 +1323,8 @@ data:
       if (month) {
         const scope = state.device ? "For " + (names.get(state.device) || state.device) + "." : "";
         card($("#c-mdevices"), "Devices this month", "Traffic with the internet since the month began. " + scope, () => ({
-          chart: month.devices.length ? rankedRows(month.devices.slice(0, 12), { pick: true, title: deviceTitle, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: who }) : none("No traffic recorded this month."),
-          table: makeTable(["Device", "Address", "Down", "Up"], month.devices.map((r) => [r.name || "-", r.ip, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
+          chart: month.devices.length ? rankedRows(month.devices.slice(0, 12), { pick: true, title: deviceTitle, about: (r) => r.about, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: who }) : none("No traffic recorded this month."),
+          table: makeTable(["Device", "Address", "About", "Down", "Up"], month.devices.map((r) => [r.name || "-", r.ip, r.about || "", fmt.bytes(r.down), fmt.bytes(r.up)])) }));
         card($("#c-kinds"), "Kinds of traffic this month", "What the router recognised the traffic as. " + scope, () => ({
           chart: month.kinds.length ? rankedRows(month.kinds.slice(0, 12), { title: (r) => r.kind, meta: (r) => r.conns.toLocaleString() + " connections", tipTitle: (r) => r.kind }) : none("Nothing recorded."),
           table: makeTable(["Kind", "Down", "Up", "Connections"], month.kinds.map((r) => [r.kind, fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
@@ -1265,9 +1434,11 @@ spec:
         volumeMounts:
         - {name: code, mountPath: /code, readOnly: true}
         - {name: ranges, mountPath: /ranges, readOnly: true}
+        - {name: devices, mountPath: /devices, readOnly: true}
       volumes:
       - {name: code, configMap: {name: code}}
       - {name: ranges, configMap: {name: ranges}}
+      - {name: devices, configMap: {name: devices, optional: true}}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway

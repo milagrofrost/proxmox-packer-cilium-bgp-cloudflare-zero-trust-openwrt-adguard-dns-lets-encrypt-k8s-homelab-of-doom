@@ -114,7 +114,8 @@ restart it. The cause was not found.
   `/usr/bin/vnstat --json *`, `/bin/cat /proc/net/nf_conntrack` (the live connections; `file read` stops at 4 KB, so it is run
   with `cat`), `/usr/bin/tail -c 200000 /root/adguardhome/data/querylog.json` (the newest DNS lookups, so the page can
   name addresses; 200000 is about the most one call returns), `/bin/cat /var/run/netmon/netify.json` (the app tally
-  below) and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd reload` applies a change.
+  below), `/bin/cat /var/run/netmon/devices.json` (what devices announce, below), `/bin/cat /proc/net/arp` and read
+  `/tmp/dhcp.leases`. `/etc/init.d/rpcd reload` applies a change.
 - Check: logging in with an empty password must fail, and `nlbw -c commit` or `ls` through it must be refused.
 
 ## Where AdGuard Home keeps its data
@@ -147,3 +148,24 @@ Set up by hand, like the rest of this router:
 
 To remove it: `/etc/init.d/netmon-netify stop; /etc/init.d/netmon-netify disable; /etc/init.d/netifyd stop; opkg remove netifyd`,
 then drop the `netify.json` line from the ACL. The page then says it can't read the app names and carries on without them.
+
+## What the devices say about themselves
+A MAC address tells you little (a vendor, if it is not a random privacy address), so netmon also uses what devices announce:
+- **mDNS / Bonjour** (name, services such as AirPlay, printing or Google Cast, model), **SSDP / UPnP** (a `SERVER` string) and
+  **DHCP requests** (host name, vendor class such as `android-dhcp-14`, and the order of options asked for, which tells Android,
+  Windows and Apple apart). The DHCP ones are only seen when a device joins or renews, so the picture builds up over days.
+- `/root/netmon/device-facts.py` is `7-all-the-apps/netmon/router/device-facts.py` from this repo, run by
+  `/etc/init.d/netmon-devices` (procd, `START=52`, respawns). It starts `tcpdump -i br-lan` with a filter for those three kinds
+  of packet only, so it never sees other traffic, keeps the facts per MAC, and writes them to `/var/run/netmon/devices.json`
+  (RAM, every 30 s) and to `/root/netmon/device-facts.json` (SD card, every 10 minutes and only when something changed) so a
+  reboot doesn't lose them. Copy the script again after changing it in the repo and run `/etc/init.d/netmon-devices restart`.
+- A shared printer is kept apart (`printer`), so a Mac sharing a label printer is not described as one.
+- The guesses are cautious: a plain address means nothing was heard. `random MAC` is shown for private Wi-Fi addresses (the
+  locally administered bit); a few prefixes this network proved are named (Proxmox VM, Raspberry Pi, Aerohive access point).
+
+**Your own names and notes** go in a ConfigMap you create by hand and keep out of this public repo, because they may hold personal
+names: `kubectl -n netmon create configmap devices --from-file=devices.json=./devices.json`. Keys are addresses or MAC addresses
+(a MAC is better for a phone that moves), values a name or `{"name": ..., "note": ...}`. They beat every other source.
+
+To remove the listener: `/etc/init.d/netmon-devices stop; /etc/init.d/netmon-devices disable`, then drop the `devices.json` line from the ACL.
+The page then says it can't read what devices announce and falls back to the DHCP name.
