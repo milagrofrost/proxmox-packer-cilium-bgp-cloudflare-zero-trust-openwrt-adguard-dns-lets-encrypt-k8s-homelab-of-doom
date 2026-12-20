@@ -4,8 +4,11 @@
 #   - every minute: nlbwmon's and vnstat's totals for the month and the days
 #   - every 20 seconds: the router's open connections, from which it works out what moved (a rate for every reading,
 #     kept for an hour, so a restart starts the history again)
+#   - every 20 seconds: the totals netifyd keeps per device and app (a small service on the router, router/netify-tally.py
+#     here, reads netifyd's socket); the growth is what each app moved, and the server names netifyd read out of
+#     the connections name the addresses in "where it went"
 #   - every 30 seconds: the newest lines of AdGuard Home's DNS log, so addresses can be shown by name
-# The page (page.html below) draws it: a headline download rate, tiles, a throughput chart, devices and where
+# The page (page.html below) draws it: a headline download rate, tiles, a throughput chart, apps, devices and where
 # their traffic went, the month so far and totals by day. Pick a time range (5 minutes, 15 minutes, 1 hour) and a
 # device at the top and everything below follows. Every chart has a table view, and there is a light and a dark
 # theme. The page reads /api; /health is for the readiness probe.
@@ -13,13 +16,15 @@
 # did, for months) it says so too.
 #
 # What the router allows: the `netmon` login in /etc/config/rpcd with /usr/share/rpcd/acl.d/netmon.json may only run
-# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack`, `tail -c 200000` of AdGuard Home's DNS log
-# and read /tmp/dhcp.leases. Both files live on the router and are set up by hand; see 0-dependencies/openwrt.md.
+# `nlbw -c json ...`, `vnstat --json ...`, `cat /proc/net/nf_conntrack`, `cat /var/run/netmon/netify.json`,
+# `tail -c 200000` of AdGuard Home's DNS log and read /tmp/dhcp.leases. The login, netifyd and the service that writes
+# netify.json are all set up by hand on the router; see 0-dependencies/openwrt.md.
 # The pod talks to https://10.10.101.1 and does not check its certificate, which is the router's own.
 #
 # Naming addresses in "where it went", best first: a range you named (the "ranges" ConfigMap below, see the example
-# there), then the name a device asked DNS for (so a name is known once a device has looked it up after this pod
-# started), then the common built-in ranges (Apple, Google, Cloudflare, public DNS), then the bare address.
+# there), then the name netifyd read from the connection, then the name a device asked DNS for (known once a device
+# has looked it up after this pod started), then the common built-in ranges (Apple, Google, Cloudflare, public DNS),
+# then the bare address.
 #
 # Secret, created by hand after the apply and never committed. Without it the page shows "Can't read the router".
 #   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
@@ -278,6 +283,30 @@ data:
         return out
 
 
+    def step_apps(live, doc, now):
+        """Add one reading of the router's netifyd tally. It holds running totals per device and app, so what moved
+        since the last reading is the growth. When the tally starts again from zero (the router program restarted) that
+        reading only sets a new starting point."""
+        totals = doc["apps"]
+        known = live.get("apps_seen")
+        dt = max(1.0, now - live.get("apps_at", now))
+        samples = live.setdefault("app_samples", deque())
+        if known is not None and live.get("apps_since") == doc.get("since"):
+            moved = {}
+            for key, (down, up, how) in totals.items():
+                before = known.get(key, (0, 0))
+                d_down, d_up = down - before[0], up - before[1]
+                if d_down < 0 or d_up < 0:
+                    d_down, d_up = down, up
+                if d_down or d_up:
+                    moved[key] = [d_down, d_up, how]
+            samples.append({"t": now, "dt": dt, "apps": moved})
+        live.update(apps_seen={k: (v[0], v[1]) for k, v in totals.items()}, apps_since=doc.get("since"), apps_at=now,
+                    netify_names=doc.get("names", {}), netify_at=now, netify_error=None)
+        while samples and now - samples[0]["t"] > HISTORY:
+            samples.popleft()
+
+
     def live_summary(live, hosts, now, ranges=(), dns=None, window=WINDOW, device=None):
         """The last `window` seconds: a rate for every reading (for the chart), each device with a small trend, and the
         places the traffic went. With `device` set (an address), the chart, totals and places are only that device's."""
@@ -309,7 +338,9 @@ data:
                 for ip, v in devices.items()]
         # What an address is called, best first: a range you named, the name a device asked DNS for, a built-in range.
         # Addresses with the same name join one row, whatever their port; any other stays one row per address and port.
-        dns = dns or {}
+        # Netify reads the name out of the connection itself (the TLS server name), which beats a guess from DNS answers.
+        seen = live.get("netify_names") or {}
+        dns = {**(dns or {}), **{address: n[0] for address, n in seen.items()}}
         grouped = {}
         for key, by_who in dests.items():
             remote, port, proto = key.split("|")
@@ -322,8 +353,10 @@ data:
                 group, show, kind = "R" + common, common, "range"
             else:
                 group, show, kind = "A" + key, remote, "ip"
-            g = grouped.setdefault(group, {"remote": show, "kind": kind, "addresses": {}, "ports": {}, "who": {}, "down": 0, "up": 0})
+            g = grouped.setdefault(group, {"remote": show, "kind": kind, "addresses": {}, "ports": {}, "who": {}, "down": 0, "up": 0, "app": None})
             g["addresses"][remote] = 1
+            if remote in seen and len(seen[remote]) > 2 and seen[remote][2] == "app":
+                g["app"] = seen[remote][1]
             g["ports"][f"{proto} {port}"] = 1
             for ip, (d_down, d_up) in by_who.items():
                 g["who"][ip] = 1
@@ -336,9 +369,27 @@ data:
             addresses = list(g["addresses"])
             places.append({"remote": g["remote"], "kind": g["kind"],
                            "extra": addresses[0] + (f" +{len(addresses) - 1}" if len(addresses) > 1 else "") if g["kind"] == "dns" else "",
-                           "ports": ", ".join(ports[:3]) + (" and more" if len(ports) > 3 else ""),
+                           "app": g["app"], "ports": ", ".join(ports[:3]) + (" and more" if len(ports) > 3 else ""),
                            "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else ""), "down": g["down"], "up": g["up"]})
         by_size = lambda x: -(x["down"] + x["up"])
+        apps = {}
+        for s in live.get("app_samples", ()):
+            if now - s["t"] > window:
+                continue
+            for key, (a_down, a_up, how) in s["apps"].items():
+                ip, label = key.split("|", 1)
+                if device not in (None, ip):
+                    continue
+                a = apps.setdefault(label, {"app": label, "kind": how, "down": 0, "up": 0, "who": {}})
+                a["down"] += a_down
+                a["up"] += a_up
+                w = a["who"].setdefault(ip, [0, 0])
+                w[0] += a_down
+                w[1] += a_up
+        app_rows = []
+        for a in sorted(apps.values(), key=by_size)[:15]:
+            who = sorted((hosts.get(ip) or ip for ip in a.pop("who")))
+            app_rows.append({**a, "who": ", ".join(who[:3]) + (" and more" if len(who) > 3 else "")})
         recent = series[-3:] or [{"down": 0, "up": 0}]
         return {"ready": True, "error": live.get("error"), "problems": live.get("range_problems", []),
                 "dns_error": live.get("dns_error"), "dns_known": len(dns), "window": window, "device": device,
@@ -346,7 +397,9 @@ data:
                 "rate": {k: round(sum(r[k] for r in recent) / len(recent)) for k in ("down", "up")},
                 "peak": {k: max([r[k] for r in series] or [0]) for k in ("down", "up")},
                 "total": total, "open": live["conns"].get(device, 0) if device else sum(live["conns"].values()),
-                "devices": sorted(rows, key=by_size)[:20], "places": sorted(places, key=by_size)[:15]}
+                "devices": sorted(rows, key=by_size)[:20], "places": sorted(places, key=by_size)[:15],
+                "apps": app_rows, "apps_ready": live.get("apps_at") is not None,
+                "apps_error": live.get("netify_error")}
 
 
     def dns_addresses(answer):
@@ -484,6 +537,8 @@ data:
                        "run /etc/init.d/nlbwmon restart on the router.")
         if live.get("error"):
             out.append(f"Can't read the connection table, so Right now may be stale: {live['error']}")
+        if live.get("apps_error"):
+            out.append(f"Can't read the app names from the router (netifyd and its tally): {live['apps_error']}")
         if live.get("dns_error"):
             out.append(f"Can't read the DNS log, so addresses show without names: {live['dns_error']}")
         out += [f"Ignored in your ranges: {problem}" for problem in live.get("problems", [])]
@@ -549,6 +604,19 @@ data:
             print("connection table unreadable:", error, flush=True)
 
 
+    def poll_netify():
+        try:
+            doc = json.loads(run(login(), "/bin/cat", "/var/run/netmon/netify.json"))
+            if not isinstance(doc.get("apps"), dict):
+                raise ValueError("the tally has no apps")
+            with LOCK:
+                step_apps(LIVE, doc, time.time())
+        except Exception as error:
+            with LOCK:
+                LIVE["netify_error"] = str(error)[:200]
+            print("netifyd tally unreadable:", error, flush=True)
+
+
     def poll_names():
         try:
             text = run(login(), "/usr/bin/tail", "-c", "200000", "/root/adguardhome/data/querylog.json")
@@ -576,6 +644,7 @@ data:
     def live_loop():
         while True:
             poll_live()
+            poll_netify()
             time.sleep(LIVE_EVERY)
 
 
@@ -781,9 +850,10 @@ data:
       <div class="grid kpis" id="kpis"></div>
       <section class="card" id="c-through" style="margin-bottom:12px"></section>
       <div class="grid two">
+        <section class="card" id="c-apps"></section>
         <section class="card" id="c-devices"></section>
-        <section class="card" id="c-places"></section>
       </div>
+      <section class="card" id="c-places" style="margin-bottom:12px"></section>
       <h3>This month</h3>
       <div class="grid two">
         <section class="card" id="c-mdevices"></section>
@@ -1067,14 +1137,18 @@ data:
       } else card(thr, "Throughput", "", () => ({ chart: h("div", { class: "empty", text: "Collecting readings. The chart appears after two." }) }));
 
       if (ready) {
+        card($("#c-apps"), "Apps right now", live.apps_error ? "App names are unavailable right now (see the notice above)." : "What the traffic was, as the router's deep packet inspection sees it. A site tag means no app was recognised, so it is named by its site.", () => ({
+          chart: !live.apps_ready ? h("div", { class: "empty", text: "Waiting for the router's app tally." }) : live.apps.length ? rankedRows(live.apps, { title: (r) => [r.app, r.kind === "site" ? h("span", { class: "tag", text: "site" }) : r.kind === "protocol" ? h("span", { class: "tag", text: "protocol" }) : null],
+            meta: (r) => r.who ? "from " + r.who : "", tipTitle: (r) => r.app, tipRows: (r) => [{ label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
+          table: makeTable(["App", "How named", "From", "Down", "Up"], (live.apps || []).map((r) => [r.app, r.kind, r.who, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
         card($("#c-devices"), "Devices right now", "Who moved data in this range. Click one to look at only that device.", () => ({
           chart: live.devices.length ? rankedRows(live.devices.slice(0, 12), { pick: true, spark: true, title: deviceTitle, meta: (r) => r.conns + " open", tipTitle: who }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
           table: makeTable(["Device", "Address", "Down", "Up", "Open"], live.devices.map((r) => [r.name || "-", r.ip, fmt.bytes(r.down), fmt.bytes(r.up), r.conns])) }));
-        card($("#c-places"), "Where it went", "By name where a device asked DNS for it. A range tag marks a range you named or a common provider.", () => ({
-          chart: live.places.length ? rankedRows(live.places, { title: (r) => [r.remote, r.kind === "range" ? h("span", { class: "tag", text: "range" }) : null, r.extra ? h("small", { text: r.extra }) : null],
+        card($("#c-places"), "Where it went", "By the name in the connection or in a DNS lookup. A grey tag is the app, or a range you named or a common provider.", () => ({
+          chart: live.places.length ? rankedRows(live.places, { title: (r) => [r.remote, r.kind === "range" ? h("span", { class: "tag", text: "range" }) : null, r.app ? h("span", { class: "tag", text: r.app }) : null, r.extra ? h("small", { text: r.extra }) : null],
             meta: (r) => r.ports + (r.who ? " · from " + r.who : ""), tipTitle: (r) => r.remote, tipRows: (r) => [{ label: "Ports", value: r.ports }, { label: "From", value: r.who }] }) : h("div", { class: "empty", text: "Nothing moved in this range." }),
           table: makeTable(["Place", "Ports", "From", "Down", "Up"], live.places.map((r) => [r.remote, r.ports, r.who, fmt.bytes(r.down), fmt.bytes(r.up)])) }));
-      } else for (const id of ["#c-devices", "#c-places"]) card($(id), id === "#c-devices" ? "Devices right now" : "Where it went", "", () => ({ chart: h("div", { class: "empty", text: "Waiting for the first reading." }) }));
+      } else for (const id of ["#c-apps", "#c-devices", "#c-places"]) card($(id), id === "#c-apps" ? "Apps right now" : id === "#c-devices" ? "Devices right now" : "Where it went", "", () => ({ chart: h("div", { class: "empty", text: "Waiting for the first reading." }) }));
 
       const none = (t) => h("div", { class: "empty", text: t });
       if (month) {
@@ -1099,7 +1173,7 @@ data:
       const age = Date.now() / 1000 - d.now, stale = !!d.notices.length && age > 120;
       const st = $("#status"); st.className = "status" + (d.notices.length ? " stale" : "");
       st.lastChild.textContent = (d.notices.length ? "Attention needed" : "Live") + " · updated " + fmt.ago(age);
-      $("#foot").textContent = "Source: the router (nlbwmon, vnstat, open connections) and AdGuard Home's DNS log. Readings every " + ((d.live && d.live.interval) || 20) +
+      $("#foot").textContent = "Source: the router (nlbwmon, vnstat, open connections, netifyd) and AdGuard Home's DNS log. Readings every " + ((d.live && d.live.interval) || 20) +
         " seconds; the history lives in memory and starts again when the pod restarts. Names come from what devices asked DNS for since then.";
     }
 

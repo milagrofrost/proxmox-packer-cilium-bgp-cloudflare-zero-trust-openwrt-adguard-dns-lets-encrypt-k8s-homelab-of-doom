@@ -113,7 +113,8 @@ restart it. The cause was not found.
 - `/usr/share/rpcd/acl.d/netmon.json` lets that login run only `/usr/sbin/nlbw -c json *` and
   `/usr/bin/vnstat --json *`, `/bin/cat /proc/net/nf_conntrack` (the live connections; `file read` stops at 4 KB, so it is run
   with `cat`), `/usr/bin/tail -c 200000 /root/adguardhome/data/querylog.json` (the newest DNS lookups, so the page can
-  name addresses; 200000 is about the most one call returns) and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
+  name addresses; 200000 is about the most one call returns), `/bin/cat /var/run/netmon/netify.json` (the app tally
+  below) and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd reload` applies a change.
 - Check: logging in with an empty password must fail, and `nlbw -c commit` or `ls` through it must be refused.
 
 ## Where AdGuard Home keeps its data
@@ -122,3 +123,27 @@ restart it. The cause was not found.
 30% of the router's RAM disk and was lost at every reboot. Moved on 2026-12-20 by copying the folder while
 AdGuard ran, then stopping it for about 14 seconds to copy the last lines. Settings stay in `/etc/adguardhome.yaml`.
 The DNS log is the page `adguard.frostbit.in` > Query Log, and what netmon reads to name addresses.
+
+## What apps and sites the traffic is (netifyd)
+`netifyd` (the Netify Agent, `opkg install netifyd`; its detection engine nDPI is already in the feed) looks at a copy
+of the packets and labels each connection with an app (Amazon, Apple, Gmail ...) and the server name it reads out of the
+connection (the TLS server name). It sees about 95% of internet connections by name and about half by app; the rest are
+named by their site. It runs passively, so if it stops the internet is unaffected. Installed 2026-12-20 as a trial and
+kept: about 1.8% of the router's CPU, 23 MB of memory, no packets dropped, no change in temperature.
+
+Set up by hand, like the rest of this router:
+- `/etc/config/netifyd`: `autoconfig 0` and one line, `list internal_if 'br-lan -F "not (src net 10.0.0.0/8 and dst net 10.0.0.0/8)"'`,
+  so it watches the home side only (device addresses are still real there) and skips traffic between two private
+  addresses (backups and NFS), which would only burn CPU. The package's original is a comment-only default with `autoconfig 1`.
+- `/etc/netifyd.conf` keeps `enable_sink = no` (the default): nothing is sent to Netify's cloud, and the agent opens no
+  network connections of its own. Check with `netifyd -s` ("sink services are disabled"). Don't run `netifyd --enable-sink`.
+- `/root/netmon/netify-tally.py` is `7-all-the-apps/netmon/router/netify-tally.py` from this repo, run by
+  `/etc/init.d/netmon-netify` (procd, `START=51`, respawns). It reads netifyd's socket (`/var/run/netifyd/netifyd.sock`)
+  and writes running totals per device and app, plus the server name per remote address, to `/var/run/netmon/netify.json`
+  (RAM, every 15 seconds). netmon turns the growth into per-app rates. Copy the script again after changing it in the repo
+  and run `/etc/init.d/netmon-netify restart`. Totals start from zero at every restart, which netmon allows for.
+- Connections that were already open when the service started have no label yet (their bytes go to `unmatched` in the file),
+  so right after a restart a big long-lived download can be missing from the Apps card.
+
+To remove it: `/etc/init.d/netmon-netify stop; /etc/init.d/netmon-netify disable; /etc/init.d/netifyd stop; opkg remove netifyd`,
+then drop the `netify.json` line from the ACL. The page then says it can't read the app names and carries on without them.
