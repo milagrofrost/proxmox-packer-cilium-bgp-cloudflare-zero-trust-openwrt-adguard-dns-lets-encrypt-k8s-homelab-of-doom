@@ -112,6 +112,13 @@ restart it. The cause was not found.
   `list read 'netmon'`. The password goes only into the cluster's `router` Secret (`kubectl -n netmon create secret ...`).
 - `/usr/share/rpcd/acl.d/netmon.json` lets that login run only `/usr/sbin/nlbw -c json *` and
   `/usr/bin/vnstat --json *`, `/bin/cat /proc/net/nf_conntrack` (the live connections; `file read` stops at 4 KB, so it is run
-  with `cat`), `/usr/bin/tail -c 200000 /var/adguardhome/data/querylog.json` (the newest DNS lookups, so the page can
+  with `cat`), `/usr/bin/tail -c 200000 /root/adguardhome/data/querylog.json` (the newest DNS lookups, so the page can
   name addresses; 200000 is about the most one call returns) and read `/tmp/dhcp.leases`. `/etc/init.d/rpcd restart` applies a change.
 - Check: logging in with an empty password must fail, and `nlbw -c commit` or `ls` through it must be refused.
+
+## Where AdGuard Home keeps its data
+`/root/adguardhome` (`uci get adguardhome.config.workdir`), on the SD card. The package's default is
+`/var/adguardhome`, but on OpenWrt `/var` is `/tmp`, which is RAM: the DNS log (7 days is about 550 MB) used
+30% of the router's RAM disk and was lost at every reboot. Moved on 2026-12-20 by copying the folder while
+AdGuard ran, then stopping it for about 14 seconds to copy the last lines. Settings stay in `/etc/adguardhome.yaml`.
+The DNS log is the page `adguard.frostbit.in` > Query Log, and what netmon reads to name addresses.
