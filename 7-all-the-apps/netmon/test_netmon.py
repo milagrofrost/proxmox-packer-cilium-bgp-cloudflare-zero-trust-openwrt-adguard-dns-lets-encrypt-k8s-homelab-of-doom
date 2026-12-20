@@ -5,9 +5,11 @@
 The code is read out of the ConfigMap in netmon.yaml, so these test what actually gets deployed.
 """
 import importlib.util
+import json
 import pathlib
 import tempfile
 import unittest
+from collections import deque
 from unittest import mock
 
 import yaml
@@ -100,8 +102,10 @@ class PageFile(unittest.TestCase):
             self.assertIn(key, live["series"][0])
         for key in ("ip", "name", "conns", "down", "up", "spark"):
             self.assertIn(key, live["devices"][0])
-        for key in ("remote", "kind", "extra", "ports", "who", "down", "up"):
+        for key in ("remote", "kind", "extra", "app", "ports", "who", "down", "up"):
             self.assertIn(key, live["places"][0])
+        for key in ("apps", "apps_ready", "apps_error"):
+            self.assertIn(key, live)
         snap = n.snapshot(Snapshot().state(), live, 1040)
         for key in ("now", "updated", "notices", "windows", "month", "live"):
             self.assertIn(key, snap)
@@ -301,6 +305,169 @@ class Serving(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+def load_tally():
+    path = pathlib.Path(__file__).parent / "router" / "netify-tally.py"
+    spec = importlib.util.spec_from_file_location("netify_tally", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+nt = load_tally()
+
+
+def netify_flow(digest, app="Unknown", protocol="HTTP/S", name=None, ip="10.10.101.66", remote="93.184.216.34", other_type="remote"):
+    return {"type": "flow", "flow": {"digest": digest, "detected_application_name": app, "detected_protocol_name": protocol,
+                                     "host_server_name": name, "local_ip": ip, "other_ip": remote, "other_type": other_type}}
+
+
+def netify_stats(digest, down, up, kind="flow_stats"):
+    return {"type": kind, "flow": {"digest": digest, "other_bytes": down, "local_bytes": up}}
+
+
+class RouterTally(unittest.TestCase):
+    def test_names_for_what_was_seen(self):
+        self.assertEqual(nt.pretty("netify.apple-itunes"), "Apple (iTunes)")
+        self.assertEqual(nt.pretty("netify.amazon"), "Amazon")
+        self.assertEqual(nt.pretty("netify.some-new_app"), "Some New App")
+        self.assertEqual(nt.site("www.google.com"), "google.com")
+        self.assertEqual(nt.site("a.b.plex.direct"), "plex.direct")
+        self.assertEqual(nt.site("news.bbc.co.uk"), "bbc.co.uk")
+        self.assertIsNone(nt.site("1.2.3.4"))
+        self.assertIsNone(nt.site("localhost"))
+
+    def test_a_connection_is_called_its_app_else_its_site_else_its_protocol(self):
+        self.assertEqual(nt.describe(netify_flow("a", app="netify.amazon", name="api.amazon.com")["flow"]), ("Amazon", "app", "api.amazon.com"))
+        self.assertEqual(nt.describe(netify_flow("b", name="x.plex.direct")["flow"]), ("plex.direct", "site", "x.plex.direct"))
+        self.assertEqual(nt.describe(netify_flow("c", protocol="QUIC")["flow"]), ("QUIC", "protocol", None))
+
+    def test_a_dns_lookup_is_not_traffic_to_the_name_it_asked_for(self):
+        label, kind, name = nt.describe(netify_flow("d", protocol="DNS", name="www.google.com")["flow"])
+        self.assertEqual((label, kind, name), ("DNS", "protocol", None))
+        tally = nt.Tally()
+        tally.feed(netify_flow("d", protocol="DNS", name="www.google.com", remote="1.1.1.1"))
+        self.assertNotIn("1.1.1.1", tally.names)
+
+    def test_stream_is_split_even_when_it_arrives_in_pieces(self):
+        one, two = json.dumps({"type": "a"}).encode(), json.dumps({"type": "b", "n": 1}).encode()
+        stream = b'{"length": %d}\n%s\n{"length": %d}\n%s\n' % (len(one), one, len(two), two)
+        found, rest = nt.objects(stream)
+        self.assertEqual([o["type"] for o in found], ["a", "b"])
+        part, rest = nt.objects(stream[:len(stream) - 5])
+        self.assertEqual([o["type"] for o in part], ["a"])
+        found, rest = nt.objects(rest + stream[len(stream) - 5:])
+        self.assertEqual([o["type"] for o in found], ["b"])
+        self.assertEqual(nt.objects(b"garbage\n" + stream)[0][0]["type"], "a")  # a bad line is skipped, not fatal
+
+    def test_bytes_are_counted_per_device_and_label(self):
+        tally = nt.Tally()
+        tally.feed(netify_flow("x", app="netify.amazon", name="api.amazon.com"))
+        tally.feed(netify_flow("y", app="netify.amazon", name="api.amazon.com", ip="10.10.101.120", remote="3.3.3.3"))
+        tally.feed(netify_stats("x", 1000, 100))
+        tally.feed(netify_stats("x", 500, 50))
+        tally.feed(netify_stats("y", 7, 3, "flow_purge"))
+        self.assertEqual(tally.apps["10.10.101.66|Amazon"][:2], [1500, 150])
+        self.assertEqual(tally.apps["10.10.101.120|Amazon"][:2], [7, 3])
+        self.assertNotIn("y", tally.flows)  # a closed connection is forgotten
+        self.assertEqual(tally.names["93.184.216.34"], ["api.amazon.com", "Amazon", tally.names["93.184.216.34"][2], "app"])
+
+    def test_bytes_of_a_connection_opened_before_we_started_are_kept_apart(self):
+        tally = nt.Tally()
+        tally.feed(netify_stats("old", 900, 100))
+        self.assertEqual((tally.apps, tally.unmatched), ({}, 1000))
+
+    def test_local_connections_are_ignored(self):
+        tally = nt.Tally()
+        tally.feed(netify_flow("l", other_type="local", remote="10.10.101.210"))
+        tally.feed(netify_stats("l", 5, 5))
+        self.assertEqual(tally.apps, {})
+
+    def test_the_document_netmon_reads(self):
+        now = [1000.0]
+        tally = nt.Tally(now=lambda: now[0])
+        tally.feed(netify_flow("x", app="netify.gmail", name="imap.gmail.com"))
+        tally.feed(netify_stats("x", 10, 5))
+        doc = json.loads(json.dumps(tally.document()))
+        self.assertEqual(doc["apps"], {"10.10.101.66|Gmail": [10, 5, "app"]})
+        self.assertEqual(doc["names"], {"93.184.216.34": ["imap.gmail.com", "Gmail", "app"]})
+        self.assertEqual((doc["since"], doc["t"]), (1000, 1000))
+
+    def test_silent_connections_and_old_names_are_forgotten(self):
+        now = [0.0]
+        tally = nt.Tally(now=lambda: now[0])
+        tally.feed(netify_flow("x", name="a.example.org"))
+        now[0] = nt.FORGET_AFTER + 1
+        tally.feed(netify_flow("fresh", name="b.example.org", remote="5.5.5.5"))
+        tally.tidy()
+        self.assertEqual(list(tally.flows), ["fresh"])
+        with mock.patch.object(nt, "NAMES_KEEP", 1):
+            tally.tidy()
+        self.assertEqual(list(tally.names), ["5.5.5.5"])
+
+    def test_the_file_is_replaced_whole(self):
+        path = pathlib.Path(tempfile.mkdtemp()) / "sub" / "netify.json"
+        nt.write({"a": 1}, str(path))
+        self.assertEqual(json.loads(path.read_text()), {"a": 1})
+        self.assertFalse(path.with_suffix(".json.tmp").exists())
+
+
+class Apps(unittest.TestCase):
+    def doc(self, down, up, since=100):
+        return {"since": since, "unmatched": 0, "names": {"93.184.216.34": ["api.amazon.com", "Amazon", "app"]},
+                "apps": {"10.10.101.66|Amazon": [down, up, "app"], "10.10.101.120|plex.direct": [down * 2, up, "site"]}}
+
+    def run_three(self):
+        live = {}
+        n.step_apps(live, self.doc(0, 0), 1000)
+        n.step_apps(live, self.doc(1000, 100), 1020)
+        n.step_apps(live, self.doc(1600, 160), 1040)
+        return live
+
+    def test_growth_between_readings_is_what_moved(self):
+        live = self.run_three()
+        self.assertEqual([s["t"] for s in live["app_samples"]], [1020, 1040])
+        self.assertEqual(live["app_samples"][1]["apps"]["10.10.101.66|Amazon"], [600, 60, "app"])
+
+    def test_the_first_reading_and_a_restarted_tally_are_only_starting_points(self):
+        live = {}
+        n.step_apps(live, self.doc(5000, 500), 1000)
+        self.assertEqual(len(live["app_samples"]), 0)
+        n.step_apps(live, self.doc(10, 1, since=200), 1020)  # totals started again: no negative traffic
+        self.assertEqual(len(live["app_samples"]), 0)
+        n.step_apps(live, self.doc(110, 11, since=200), 1040)
+        self.assertEqual(live["app_samples"][0]["apps"]["10.10.101.66|Amazon"], [100, 10, "app"])
+
+    def test_apps_for_a_window_and_a_device(self):
+        live = self.run_three()
+        view = n.live_summary({**live, "ready": True, "samples": deque(), "conns": {}, "since": 1000}, {"10.10.101.120": "nas"}, 1040)
+        self.assertEqual([a["app"] for a in view["apps"]], ["plex.direct", "Amazon"])  # biggest first
+        self.assertEqual(view["apps"][0]["who"], "nas")
+        self.assertTrue(view["apps_ready"])
+        only = n.live_summary({**live, "ready": True, "samples": deque(), "conns": {}, "since": 1000}, {}, 1040, device="10.10.101.66")
+        self.assertEqual([a["app"] for a in only["apps"]], ["Amazon"])
+        self.assertEqual((only["apps"][0]["down"], only["apps"][0]["up"]), (1600, 160))
+        short = n.live_summary({**live, "ready": True, "samples": deque(), "conns": {}, "since": 1000}, {}, 1040 + 15, window=30)
+        self.assertEqual(short["apps"][0]["down"], 1200)  # only the newest reading is inside 30 seconds
+
+    def test_netify_names_beat_dns_names_and_tag_the_app(self):
+        live = Live().three()
+        live.update(netify_names={"93.184.216.34": ["api.amazon.com", "Amazon", "app"]})
+        place = n.live_summary(live, {}, 1040, dns={"93.184.216.34": "guess.example.net"})["places"][0]
+        self.assertEqual((place["remote"], place["kind"], place["app"]), ("api.amazon.com", "dns", "Amazon"))
+        live.update(netify_names={"93.184.216.34": ["x.plex.direct", "plex.direct", "site"]})
+        place = n.live_summary(live, {}, 1040)["places"][0]
+        self.assertEqual((place["remote"], place["app"]), ("x.plex.direct", None))  # a site is not an app
+
+    def test_without_the_tally_the_page_still_works_and_says_so(self):
+        live = Live().three()
+        view = n.live_summary(live, {}, 1040)
+        self.assertEqual((view["apps"], view["apps_ready"]), ([], False))
+        live["netify_error"] = "not found"
+        view = n.live_summary(live, {}, 1040)
+        notices = n.snapshot(Snapshot().state(), view, 1040)["notices"]
+        self.assertTrue(any("app names" in x and "not found" in x for x in notices))
 
 
 class Ranges(unittest.TestCase):
