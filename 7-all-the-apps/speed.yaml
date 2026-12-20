@@ -100,8 +100,13 @@ spec:
       - image: docker.io/linuxserver/speedtest-tracker:v1.15.3-ls187@sha256:a62b3c8c14a34be43512085dae5a40b1193bdaa92ed7e73486c22a557802bf7c
         name: container
         env:
+        # Created by hand, never committed (the old key was public in git history and is retired):
+        #   kubectl -n speed create secret generic app-key --from-literal=APP_KEY="base64:$(openssl rand -base64 32)"
         - name: APP_KEY
-          value: "base64:f9DqQ5mAk3JPPHFVMQQtZP21EAdlJb78r4aXBAoTTtQ="
+          valueFrom:
+            secretKeyRef:
+              name: app-key
+              key: APP_KEY
         - name: SPEEDTEST_SCHEDULE
           value: 0 * * * *
         - name: DISPLAY_TIMEZONE
