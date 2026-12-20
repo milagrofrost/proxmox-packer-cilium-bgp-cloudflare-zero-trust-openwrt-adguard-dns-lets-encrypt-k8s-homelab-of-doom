@@ -7,6 +7,7 @@ The code is read out of the ConfigMap in netmon.yaml, so these test what actuall
 import importlib.util
 import json
 import pathlib
+import struct
 import tempfile
 import unittest
 from collections import deque
@@ -100,7 +101,7 @@ class PageFile(unittest.TestCase):
             self.assertIn(key, live)
         for key in ("down", "up", "t"):
             self.assertIn(key, live["series"][0])
-        for key in ("ip", "name", "conns", "down", "up", "spark"):
+        for key in ("ip", "name", "about", "conns", "down", "up", "spark"):
             self.assertIn(key, live["devices"][0])
         for key in ("remote", "kind", "extra", "app", "ports", "who", "down", "up"):
             self.assertIn(key, live["places"][0])
@@ -468,6 +469,206 @@ class Apps(unittest.TestCase):
         view = n.live_summary(live, {}, 1040)
         notices = n.snapshot(Snapshot().state(), view, 1040)["notices"]
         self.assertTrue(any("app names" in x and "not found" in x for x in notices))
+
+
+def load_facts():
+    path = pathlib.Path(__file__).parent / "router" / "device-facts.py"
+    spec = importlib.util.spec_from_file_location("device_facts", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+df = load_facts()
+
+
+def dns_name_bytes(name):
+    return b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\x00"
+
+
+def dns_record(owner, rtype, data):
+    return dns_name_bytes(owner) + struct.pack("!HHIH", rtype, 1, 120, len(data)) + data
+
+
+def mdns_answer(records):
+    return struct.pack("!HHHHHH", 0, 0x8400, 0, len(records), 0, 0) + b"".join(records)
+
+
+def udp_frame(payload, sport, dport, mac="aa:bb:cc:00:11:22", ip="10.10.101.50", vlan=False):
+    udp = struct.pack("!HHHH", sport, dport, 8 + len(payload), 0) + payload
+    packet = bytes([0x45, 0]) + struct.pack("!HHHBBH", 20 + len(udp), 0, 0, 64, 17, 0) + bytes(map(int, ip.split("."))) + bytes([224, 0, 0, 251]) + udp
+    src = bytes.fromhex(mac.replace(":", ""))
+    return (b"\x01\x00\x5e\x00\x00\xfb" + src + (b"\x81\x00\x00\x01" if vlan else b"") + b"\x08\x00" + packet)
+
+
+def dhcp_request(host=None, vendor=None, fp=(1, 3, 6)):
+    options = b"\x35\x01\x03"
+    if host:
+        options += bytes([12, len(host)]) + host.encode()
+    if vendor:
+        options += bytes([60, len(vendor)]) + vendor.encode()
+    options += bytes([55, len(fp)]) + bytes(fp) + b"\xff"
+    return b"\x01\x01\x06\x00" + b"\x00" * 232 + b"\x63\x82\x53\x63" + options
+
+
+class DeviceListener(unittest.TestCase):
+    def feed(self, facts, payload, sport, dport, **kw):
+        facts.feed(udp_frame(payload, sport, dport, **kw))
+
+    def test_an_mdns_answer_gives_name_services_and_model(self):
+        txt = b"".join(bytes([len(x)]) + x for x in (b"am=AppleTV3,2", b"fn=Living Room"))
+        answer = mdns_answer([
+            dns_record("Living-Room-Apple-TV.local", 1, bytes([10, 10, 101, 50])),
+            dns_record("_airplay._tcp.local", 12, dns_name_bytes("Living Room._airplay._tcp.local")),
+            dns_record("Living Room._airplay._tcp.local", 16, txt)])
+        facts = df.Facts()
+        self.feed(facts, answer, 5353, 5353)
+        d = facts.devices["aa:bb:cc:00:11:22"]
+        self.assertEqual((d["host"], d["model"], d["friendly"], d["ip"]), ("Living-Room-Apple-TV", "AppleTV3,2", "Living Room", "10.10.101.50"))
+        self.assertEqual(d["services"], {"_airplay._tcp": "Living Room"})
+
+    def test_a_shared_printer_does_not_make_the_computer_a_printer(self):
+        answer = mdns_answer([dns_record("Zebra._printer._tcp.local", 16, bytes([22]) + b"ty=Zebra Label Printer")])
+        facts = df.Facts()
+        self.feed(facts, answer, 5353, 5353)
+        d = facts.devices["aa:bb:cc:00:11:22"]
+        self.assertEqual((d["model"], d["printer"]), (None, "Zebra Label Printer"))
+
+    def test_a_question_says_nothing_about_the_asker(self):
+        question = struct.pack("!HHHHHH", 0, 0, 1, 0, 0, 0) + dns_name_bytes("_airplay._tcp.local") + struct.pack("!HH", 12, 1)
+        facts = df.Facts()
+        self.feed(facts, question, 5353, 5353)
+        self.assertEqual(facts.devices["aa:bb:cc:00:11:22"]["services"], {})
+
+    def test_compressed_names_and_garbage(self):
+        base = struct.pack("!HHHHHH", 0, 0x8400, 0, 2, 0, 0)
+        first = dns_record("host.local", 1, bytes([10, 0, 0, 1]))
+        pointer = b"\xc0" + bytes([12])  # points at "host.local" in the first record
+        second = pointer + struct.pack("!HHIH", 28, 1, 120, 16) + b"\x00" * 16
+        self.assertEqual(df.mdns_facts(base + first + second)["host"], "host")
+        self.assertEqual(df.mdns_facts(b"\x00\x01")["host"], None)
+        self.assertEqual(df.mdns_facts(base + b"\xc0\xc0")["host"], None)  # a pointer loop is not followed forever
+
+    def test_ssdp_notify_and_vlan_tagged_frames(self):
+        notify = b"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: upnp:rootdevice\r\nSERVER: Linux/4.9 UPnP/1.0 Roku/9.4\r\n\r\n"
+        facts = df.Facts()
+        self.feed(facts, notify, 1900, 1900, vlan=True)
+        d = facts.devices["aa:bb:cc:00:11:22"]
+        self.assertEqual((d["ssdp"], d["ssdp_type"]), ("Linux/4.9 UPnP/1.0 Roku/9.4", "upnp:rootdevice"))
+
+    def test_dhcp_request_gives_host_vendor_and_a_system_guess(self):
+        facts = df.Facts()
+        self.feed(facts, dhcp_request("Pixel-8", "android-dhcp-14", (1, 3, 6, 15)), 68, 67, ip="0.0.0.0")
+        d = facts.devices["aa:bb:cc:00:11:22"]
+        self.assertEqual((d["dhcp_host"], d["dhcp_vendor"], d["dhcp_fp"], d["os"]), ("Pixel-8", "android-dhcp-14", "1,3,6,15", "Android 14"))
+
+    def test_system_guesses_are_cautious(self):
+        self.assertEqual(df.guess_os(None, "MSFT 5.0"), "Windows")
+        self.assertEqual(df.guess_os("1,121,3,6,15,119,252,95,44,46", None), "Apple (iOS or macOS)")
+        self.assertIsNone(df.guess_os("1,3,6", None))
+        self.assertIsNone(df.dhcp_facts(b"\x02" + b"\x00" * 300))  # a server's reply is not a client's request
+
+    def test_the_capture_stream_is_split_into_packets(self):
+        one, two = udp_frame(b"x", 1, 2), udp_frame(b"yy", 1, 2)
+        record = lambda p: struct.pack("<IIII", 0, 0, len(p), len(p)) + p
+        stream = record(one) + record(two)
+        packets, rest = df.pcap_records(stream[:-3])
+        self.assertEqual((packets, rest), ([one], record(two)[:-3]))
+        with self.assertRaises(ValueError):
+            df.pcap_records(struct.pack("<IIII", 0, 0, 10**6, 10**6) + b"junk")
+
+    def test_the_file_survives_a_restart_and_a_bad_file_is_ignored(self):
+        facts = df.Facts()
+        self.feed(facts, dhcp_request("kept"), 68, 67)
+        path = pathlib.Path(tempfile.mkdtemp()) / "keep.json"
+        df.write(facts.document(), str(path))
+        self.assertEqual(df.load(str(path))["aa:bb:cc:00:11:22"]["dhcp_host"], "kept")
+        path.write_text("not json")
+        self.assertEqual(df.load(str(path)), {})
+        self.assertEqual(df.load(str(path) + ".missing"), {})
+
+    def test_the_list_of_devices_has_a_limit(self):
+        facts = df.Facts()
+        with mock.patch.object(df, "MAX_DEVICES", 1):
+            self.feed(facts, dhcp_request("a"), 68, 67, mac="aa:bb:cc:00:11:01")
+            self.feed(facts, dhcp_request("b"), 68, 67, mac="aa:bb:cc:00:11:02")
+        self.assertEqual(list(facts.devices), ["aa:bb:cc:00:11:01"])
+
+
+class Describing(unittest.TestCase):
+    FACTS = {"28:f0:76:3b:96:a2": {"ip": "10.10.101.141", "host": "frosts-iMac", "model": "iMac16,2", "services": {"_smb._tcp": "x"}},
+             "3c:2a:f4:5a:52:43": {"ip": "10.10.101.12", "host": "BRN3C2AF45A5243", "printer": "Brother HL-3170CDW series",
+                                   "services": {"_printer._tcp": "", "_ipp._tcp": ""}},
+             "5c:f9:38:bf:6a:2c": {"ip": "10.10.101.186", "host": "Living-Room-Apple-TV", "model": "AppleTV3,2", "services": {"_airplay._tcp": ""}},
+             "aa:aa:aa:00:00:01": {"ip": "10.10.101.60", "os": "Android 14", "dhcp_host": "Pixel-8", "services": {}},
+             "10:b4:1d:f5:96:74": {"ip": "10.10.101.194", "ssdp": "Linux/3.14 UPnP/1.0 Sonos/70.3", "services": {}}}
+    DATA = {"hosts": {"10.10.101.141": "frosts-iMac"}, "macs": {"10.10.101.141": "28:f0:76:3b:96:a2", "10.10.101.253": "bc:24:11:87:9d:23",
+                                                                   "10.10.101.177": "aa:4e:c7:de:60:9f"}}
+
+    def test_models_kinds_and_systems_become_a_short_description(self):
+        info = n.describe_devices(self.DATA, self.FACTS, {})
+        self.assertEqual(info["10.10.101.141"]["about"], "iMac (iMac16,2)")
+        self.assertEqual(info["10.10.101.12"]["about"], "Printer (Brother HL-3170CDW series)")
+        self.assertEqual(info["10.10.101.186"]["about"], "Apple TV (AppleTV3,2)")
+        self.assertEqual(info["10.10.101.60"]["about"], "Android 14 · random MAC")
+        self.assertEqual(info["10.10.101.194"]["about"], "Linux (UPnP)")
+        self.assertEqual(info["10.10.101.253"]["about"], "Proxmox VM")
+        self.assertEqual(info["10.10.101.177"]["about"], "random MAC")
+
+    def test_names_come_from_the_lease_then_what_it_announced(self):
+        info = n.describe_devices(self.DATA, self.FACTS, {})
+        self.assertEqual(info["10.10.101.141"]["name"], "frosts-iMac")           # lease
+        self.assertEqual(info["10.10.101.186"]["name"], "Living-Room-Apple-TV")  # announced, no lease name
+        self.assertEqual(info["10.10.101.60"]["name"], "Pixel-8")                # DHCP request host name
+        self.assertEqual(info["10.10.101.253"]["name"], "")
+
+    def test_your_labels_beat_everything_by_address_or_mac(self):
+        labels, problems = n.load_labels(self.write_labels({
+            "10.10.101.141": {"name": "Desk iMac", "note": "Matt's"}, "AA:AA:AA:00:00:01": "Spare phone",
+            "10.10.101.200": "Not on the network yet"}))
+        self.assertEqual(problems, [])
+        info = n.describe_devices(self.DATA, self.FACTS, labels)
+        self.assertEqual((info["10.10.101.141"]["name"], info["10.10.101.141"]["about"]), ("Desk iMac", "Matt's · iMac (iMac16,2)"))
+        self.assertEqual(info["10.10.101.60"]["name"], "Spare phone")
+        self.assertEqual(info["10.10.101.200"]["name"], "Not on the network yet")
+
+    def write_labels(self, content):
+        path = pathlib.Path(tempfile.mkdtemp()) / "devices.json"
+        path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+        return str(path)
+
+    def test_bad_label_entries_are_skipped_and_reported(self):
+        labels, problems = n.load_labels(self.write_labels({"nonsense": "x", "10.10.101.5": {"colour": "red"}, "10.10.101.6": "ok", "10.10.101.7": 5}))
+        self.assertEqual(list(labels), ["10.10.101.6"])
+        self.assertEqual(len(problems), 3)
+        self.assertEqual(n.load_labels(self.write_labels("[1, 2"))[0], {})
+        self.assertIn("device labels file", n.load_labels(self.write_labels("[1, 2"))[1][0])
+        self.assertEqual(n.load_labels("/nonexistent/devices.json"), ({}, []))  # no file is fine, it is optional
+
+    def test_arp_and_lease_addresses(self):
+        arp = ("IP address       HW type     Flags       HW address            Mask     Device\n"
+               "10.10.101.253    0x1         0x2         bc:24:11:87:9d:23     *        br-lan\n"
+               "10.10.101.99     0x1         0x0         00:00:00:00:00:00     *        br-lan\n")
+        self.assertEqual(n.arp_macs(arp), {"10.10.101.253": "bc:24:11:87:9d:23"})
+        leases = "1797757025 AA:BB:CC:DD:EE:FF 10.10.101.66 desktop 01:aa\n"
+        self.assertEqual(n.lease_macs(leases), {"10.10.101.66": "aa:bb:cc:dd:ee:ff"})
+        raw = {"nlbw": NLBW, "vnstat": {}, "leases": leases, "arp": arp}
+        self.assertEqual(n.build(raw)["macs"], {"10.10.101.253": "bc:24:11:87:9d:23", "10.10.101.66": "aa:bb:cc:dd:ee:ff"})
+
+    def test_the_page_gets_names_and_descriptions_everywhere(self):
+        info = n.describe_devices(self.DATA, self.FACTS, {})
+        state = Snapshot().state()
+        live = n.live_summary(Live().three(), {"10.10.101.66": "Desk"}, 1040, abouts={"10.10.101.66": "a PC"})
+        self.assertEqual((live["devices"][0]["name"], live["devices"][0]["about"]), ("Desk", "a PC"))
+        info["10.10.101.66"] = {"name": "Desk", "about": "a PC", "mac": ""}
+        month = n.snapshot(state, live, 1040, info=info)["month"]["devices"]
+        self.assertEqual({d["ip"]: (d["name"], d["about"]) for d in month}["10.10.101.66"], ("Desk", "a PC"))
+
+    def test_notices_for_the_listener_and_the_labels(self):
+        live = {"ready": True, "error": None, "problems": [], "dns_error": None, "facts_error": "gone", "label_problems": ["'x' is odd"]}
+        notices = n.snapshot(Snapshot().state(), live, 1040)["notices"]
+        self.assertTrue(any("announce" in x and "gone" in x for x in notices))
+        self.assertIn("Ignored in your device labels: 'x' is odd", notices)
 
 
 class Ranges(unittest.TestCase):
