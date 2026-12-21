@@ -35,10 +35,12 @@ This will create a cert-manager issuer that uses cloudflare for domain validatio
   
   All zones - Zone:Read, DNS:Edit
   ```
-- Save API token in a secret
+- Save API token in a secret, in the `cert-manager` namespace, which is where a ClusterIssuer looks for it
   ```sh
-  kubectl create secret generic cloudflare-api-token-secret --from-literal=api-token='xxxxxx'
+  kubectl create secret generic cloudflare-api-token-secret --from-literal=api-token='xxxxxx' --namespace cert-manager
   ```
+
+- In this cluster the token isn't created by hand: [cluster.yaml](../argocd/external-secrets/cluster.yaml) reads it from Google Secret Manager into `cert-manager` and `default`.
 
 - create issuer resource
 ```yaml
@@ -67,16 +69,19 @@ spec:
 I wanted to add a few things that I learned after setting up the cert-manager.
 
 - I wanted to deploy each app in a separate namespace.  I had to change the issuer to a ClusterIssuer so that it could issue certs across all namespaces.
-- In order for that to work, I needed the `cloudflare-api-token-secret` to be in every namespace that I wanted to issue certs in. I did not want to have to create the key over and over again so I installed `relector` to copy the secret value to every namespace.
-- https://github.com/emberstack/kubernetes-reflector
-- To use Reflector you install it the dependencies
+- A ClusterIssuer reads its token from the `cert-manager` namespace only, so apps don't need a copy to get certificates.
+
+## A copy of the token for `ddns`
+
+`ddns` calls Cloudflare itself, so it needs the token in its own namespace. It uses [reflector](https://github.com/emberstack/kubernetes-reflector) to copy it there from the `default` namespace.
+
 ```sh
 helm repo add emberstack https://emberstack.github.io/helm-charts
 helm repo update
 helm upgrade --install reflector emberstack/reflector
 ```
 
-- In the namespace where you original `cloudflare-api-token-secret` is located (In my case, it was in the default namespace) update the secret to have the `reflector` annotations
+- Put the token in `default` too, and allow `ddns` to copy it. Without these two annotations nothing is copied, and `ddns` runs with the placeholder.
 ```yaml
 apiVersion: v1
 data:
@@ -85,27 +90,10 @@ kind: Secret
 metadata:
   annotations:
     reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: ""
+    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "ddns"
   name: cloudflare-api-token-secret
   namespace: default
 type: Opaque
 ```
-- Then in each namespace where you want the secret to be copied to, you add a new secret with a bogus secret value.  I'm not sure if the secret needs the same secret key as the original secret, but I did it anyway.
-- This will have slightly different annotations than the original secret
-```yaml
-❯   kubectl get secret cloudflare-api-token-secret -o yaml -n unifi
-apiVersion: v1
-data:
-  api-token: aGVsbG8NCg==
-kind: Secret
-metadata:
-  annotations:
-    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
-  labels:
-    app: unifi
-  name: cloudflare-api-token-secret
-  namespace: unifi
-type: Opaque
-```
-- As you can see my secret value decodes to `hello`. It's not the same as the original secret value for `cloudflare-api-token-secret` but it doesn't matter.  The reflector will copy the value from the original secret to the new secret in the namespace.
-- Trust me, it works bro.
+- [ddns.yaml](../7-all-the-apps/ddns.yaml) declares the copy with a placeholder value (`hello`) and a `reflects` annotation, and reflector fills in the real one.
+- Check that it worked: `kubectl logs -n ddns deploy/deploy` should not say `Invalid request headers`. The pod reads the token when it starts, so restart it after the copy changes.

@@ -10,20 +10,6 @@ metadata:
 
 
 apiVersion: v1
-data:
-  api-token: aGVsbG8NCg==
-kind: Secret
-metadata:
-  annotations:
-    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
-  labels:
-    app: #APP_NAME
-  name: cloudflare-api-token-secret
-  namespace: #APP_NAME
----
-
-
-apiVersion: v1
 kind: Service
 metadata:
   labels:

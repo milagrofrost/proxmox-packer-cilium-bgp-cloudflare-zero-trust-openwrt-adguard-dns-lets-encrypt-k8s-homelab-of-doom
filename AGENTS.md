@@ -56,8 +56,11 @@ It is **public**.
   `argocd/apps/apps.yaml`, or a sync writes it over the real value.
 - The [Validate](.github/workflows/validate.yml) check enforces several of these. A new public
   hostname, or an exception to a rule, goes in `.github/validate/rules.yaml`; say so in the pull request.
-- The `cloudflare-api-token-secret` in each file is a placeholder that reflector fills from
-  `default`. Real secrets are created by hand and never committed.
+- Apps don't need a copy of the Cloudflare token for certificates: the `cloudflare-issuer`
+  ClusterIssuer reads the one in `cert-manager`. Only `ddns` declares its own, because it calls
+  Cloudflare itself.
+- Real secrets are never committed. They come from Google Secret Manager
+  ([argocd/external-secrets](argocd/external-secrets/README.md)) or are created by hand.
 - LoadBalancer addresses come from the Cilium pool in `3-k8s-setup/files/lb-pool.yaml`.
 - An app whose code lives elsewhere gets a short folder with a link, such as `screenhub/`
   ([milagrofrost/screen-hub](https://github.com/milagrofrost/screen-hub), which packages its code,
