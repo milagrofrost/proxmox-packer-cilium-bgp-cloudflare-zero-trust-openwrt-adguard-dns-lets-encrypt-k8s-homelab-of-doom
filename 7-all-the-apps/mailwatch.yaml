@@ -556,7 +556,7 @@ spec:
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
       containers:
       - name: mailwatch
-        image: docker.io/library/python:3.14.11-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
+        image: docker.io/library/python:3.14.11-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193
         command: [python, -B, -u, /code/mailwatch.py]
         env:
         - {name: TZ, value: America/New_York}
