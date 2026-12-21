@@ -35,7 +35,9 @@ sudo /usr/local/sbin/app-db-dumps.sh    # prints OK, or FAIL and the app names; 
 - **Edited on the host?** A dry run with `-e fail_on_drift=true` fails and shows the difference.
 - **Stray files:** the [node playbook](../k8s-nodes/README.md) looks for them on all three nodes, this one
   included.
-- **In Semaphore:** make a template as described in [`deploy.yml`](deploy.yml), then refresh
+- **In Semaphore:** the templates "Deploy control plane database copies" (start it by hand, with Dry Run and
+  Diff ticked first) and "Drift check: control plane" (a dry run every night at 08:55 UTC that fails if the
+  host differs from the repo) use the inventory `k8s-m1`. The record is
   [`semaphore/settings.json`](../semaphore/settings.json) (see [its README](../semaphore/README.md)).
 
 ## Things to know
