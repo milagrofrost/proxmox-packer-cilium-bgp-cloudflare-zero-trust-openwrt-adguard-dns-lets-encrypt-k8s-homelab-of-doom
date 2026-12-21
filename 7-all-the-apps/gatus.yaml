@@ -127,6 +127,13 @@ data:
       interval: 1m
       conditions: ["[CONNECTED] == true"]
       alerts: [{type: telegram}]
+    # Reached through the router and Tailscale, so the response time is the trip to the barn.
+    - name: Barn Pi (SSH)
+      group: Machines
+      url: tcp://192.168.0.250:22
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
 ---
 apiVersion: v1
 kind: ConfigMap
