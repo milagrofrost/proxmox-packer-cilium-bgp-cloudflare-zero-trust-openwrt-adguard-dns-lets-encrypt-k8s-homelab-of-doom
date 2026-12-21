@@ -104,7 +104,6 @@
       "matchPackageNames": [
         "docker.io/dgtlmoon/changedetection.io",
         "docker.io/esphome/esphome",
-        "ghcr.io/open-webui/open-webui",
         "docker.io/ollama/ollama",
         "docker.io/netatalk/netatalk",
         "ghcr.io/netbootxyz/netbootxyz"
@@ -129,7 +128,8 @@
         "docker.io/library/redis",
         "docker.io/library/eclipse-mosquitto",
         "docker.io/boredazfcuk/icloudpd",
-        "docker.io/itzg/minecraft-server"
+        "docker.io/itzg/minecraft-server",
+        "ghcr.io/open-webui/open-webui"
       ],
       "automerge": false,
       "addLabels": [
