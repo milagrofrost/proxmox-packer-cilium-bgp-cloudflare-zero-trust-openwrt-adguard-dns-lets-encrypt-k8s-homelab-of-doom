@@ -1,0 +1,29 @@
+# Turns on encryption at rest for Secrets (see README.md). It restarts the Kubernetes API, so run it
+# when you are around: in Semaphore, first with "Dry run" and "Diff" ticked, then without.
+#
+# Safe to run again: it only does what is still missing.
+- name: Encrypt Secrets at rest
+  hosts: all
+  become: true
+  tasks:
+    - name: Look for the API server's manifest
+      ansible.builtin.stat:
+        path: /etc/kubernetes/manifests/kube-apiserver.yaml
+      register: manifest
+
+    - name: Stop if this is not the control plane
+      ansible.builtin.assert:
+        that: manifest.stat.exists
+        fail_msg: "Run this on the control plane only."
+
+    - name: Turn on encryption (a dry run only reports)
+      ansible.builtin.script:
+        cmd: "encryption.py {{ '--check' if ansible_check_mode else '' }}"
+        executable: /usr/bin/python3
+      check_mode: false
+      register: encryption
+      changed_when: "'WOULD' in encryption.stdout or 'created' in encryption.stdout or 'recorded' in encryption.stdout or 'pass 1' in encryption.stdout"
+
+    - name: Show what it did
+      ansible.builtin.debug:
+        var: encryption.stdout_lines
