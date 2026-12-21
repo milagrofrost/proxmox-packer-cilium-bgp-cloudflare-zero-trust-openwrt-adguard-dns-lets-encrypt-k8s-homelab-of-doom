@@ -34,6 +34,7 @@
       - /usr/local/sbin/pi_verify.py
       - /usr/local/sbin/pi_watch.sh
       - /usr/local/sbin/semaphore-backup.sh
+      - /usr/local/sbin/semaphore-offsite.sh
       - /usr/local/etc/photos-backup.exclude
       - /etc/cron.d/apps-backup
       - /etc/cron.d/homelab-health
@@ -116,6 +117,24 @@
       when: deploy_semaphore_backup | bool
       register: drift_sem_script
 
+    # The encrypted offsite copy. It stays off until /etc/semaphore-offsite.conf exists (see semaphore/README.md).
+    - name: Install age for the offsite copy
+      ansible.builtin.apt:
+        name: age
+        state: present
+      when: deploy_semaphore_backup | bool
+      register: drift_age
+
+    - name: Install Semaphore's offsite copy script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../semaphore/offsite.sh"
+        dest: /usr/local/sbin/semaphore-offsite.sh
+        owner: root
+        group: root
+        mode: "0755"
+      when: deploy_semaphore_backup | bool
+      register: drift_sem_offsite
+
     - name: Install Semaphore's backup cron entry
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../semaphore/backup.cron"
@@ -129,7 +148,7 @@
     - name: Fail if the host differs from the repo (drift check only)
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
       vars:
-        drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron] }}"
+        drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron, drift_age, drift_sem_offsite] }}"
 
     - name: Look for files on the Pi that this repo doesn't install
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"

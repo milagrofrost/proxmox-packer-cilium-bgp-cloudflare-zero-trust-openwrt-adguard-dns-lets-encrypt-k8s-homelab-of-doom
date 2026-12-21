@@ -15,10 +15,12 @@
 #   STATUS_FILE    if set, one line is written there after each run: "<epoch> <time> OK ..." or "... FAIL ..."
 #   DATA_DIR       Semaphore's data (default /var/lib/semaphore)
 #   CONF_DIR       Semaphore's config (default /etc/semaphore)
+#   OFFSITE_CONF   if this file exists, offsite.sh uploads an encrypted copy (default /etc/semaphore-offsite.conf)
 set -euo pipefail
 
 DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
 : "${DEST:?set DEST to the backup folder}"
+: "${OFFSITE_CONF:=/etc/semaphore-offsite.conf}"; : "${OFFSITE_SCRIPT:=/usr/local/sbin/semaphore-offsite.sh}"
 : "${KEEP_DAYS:=30}"; : "${DATA_DIR:=/var/lib/semaphore}"; : "${CONF_DIR:=/etc/semaphore}"
 STATE_DIR="${DATA_DIR}/tfstate"
 DB="${DATA_DIR}/semaphore.sqlite"
@@ -76,4 +78,9 @@ done
 
 size=$(du -h "${DEST}/${NAME}" | cut -f1); count=$(ls -1 "${DEST}"/semaphore-*.tar.gz | wc -l)
 echo "OK ${NAME} ${size}, ${count} kept"
+
+# 6. An encrypted copy off this machine, when it has been set up. A failure here fails the run.
+if [ -f "$OFFSITE_CONF" ]; then
+  OFFSITE_CONF="$OFFSITE_CONF" "$OFFSITE_SCRIPT" "${DEST}/${NAME}" || fail "offsite upload failed (the local backup ${NAME} is fine)"
+fi
 status "OK latest=${NAME} size=${size} kept=${count}"
