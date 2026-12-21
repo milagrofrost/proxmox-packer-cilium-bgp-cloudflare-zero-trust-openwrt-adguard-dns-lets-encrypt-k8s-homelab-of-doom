@@ -104,6 +104,7 @@ Steps 2 and 4 use Terraform, and later you will put scripts on your hosts. Do it
 ## 🔧 Keeping it running
 
 - [How things get deployed](DEPLOYING.md): what lives where, and how each piece gets onto its machine.
+- [Runbook](RUNBOOK.md): what to do when an update or alert arrives, and the routine chores.
 - [How updates work](UPDATES.md): Renovate opens a pull request, you merge, Argo CD applies it.
 - [Daily report](homelab-report/README.md), [Proxmox host jobs](proxmox-host/README.md) and
   [Pi backups](pi/README.md): the scripts that watch the lab and back it up.
