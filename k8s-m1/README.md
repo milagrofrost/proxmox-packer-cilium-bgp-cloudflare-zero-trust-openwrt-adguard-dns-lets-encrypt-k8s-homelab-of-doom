@@ -40,6 +40,21 @@ sudo /usr/local/sbin/app-db-dumps.sh    # prints OK, or FAIL and the app names; 
   host differs from the repo) use the inventory `k8s-m1`. The record is
   [`semaphore/settings.json`](../semaphore/settings.json) (see [its README](../semaphore/README.md)).
 
+## Secrets encrypted at rest
+
+[`encryption.yml`](encryption.yml) makes the API server encrypt Secrets before they reach etcd. It is run
+once (and after a rebuild), from a Semaphore template with the `k8s-m1` inventory: **dry run first**. The
+API restarts and is away for a minute or two; apps keep running. If it doesn't come back, the old setting is
+restored.
+
+- **The key** is made on the host, in `/etc/kubernetes/enc/encryption.yaml`, and stays there.
+- **What it protects:** an etcd snapshot or data folder that gets out on its own. Not the whole VM disk or
+  its Proxmox backup, which hold the key too.
+- **Restoring an etcd snapshot** onto a new disk needs that key file. Velero backups and a normal rebuild
+  don't: Velero stores Secrets readable, and a new cluster makes a new key.
+- **Never remove the key or the flag** once it has run: the API could no longer read its Secrets.
+- **Upgrades keep it**, because it is also recorded in the `kubeadm-config` ConfigMap.
+
 ## Things to know
 
 - **Only two databases are copied.** Home Assistant and MyBibliotheca. The other apps have no database
