@@ -15,8 +15,8 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: screenhub
-  # The Secrets in that repo are placeholders (the OpenAI key is created by hand). Never compare or
-  # overwrite the live contents.
+  # That repo holds no Secrets (the OpenAI key is created by hand). If one is added, never compare or
+  # overwrite its live contents.
   ignoreDifferences:
   - kind: Secret
     jsonPointers:
@@ -24,9 +24,9 @@ spec:
   syncPolicy:
     # Merged changes apply by themselves. Prune is on here, unlike the apps in apps.yaml, because
     # Screen Hub has no PVC or PV: its scratch space is an emptyDir, and Whisper's model cache is an
-    # inline NFS mount that pruning never touches. Deleting a file in the screen-hub repo deletes the
-    # object, including the Namespace and the Secret (the real OpenAI key is created by hand). Self-heal
-    # stays off so a `kubectl edit` or a scale to 0 is not undone.
+    # inline NFS mount that pruning never touches. Removing an object from the screen-hub repo deletes
+    # it from the cluster. Removing the Namespace also takes the hand-made OpenAI Secret with it.
+    # Self-heal stays off so a `kubectl edit` or a scale to 0 is not undone.
     automated:
       prune: true
       selfHeal: false
