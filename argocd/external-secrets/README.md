@@ -3,7 +3,7 @@
 The values live in Google Secret Manager. This repo only names them, in an `ExternalSecret`, and the
 [External Secrets Operator](https://external-secrets.io) writes the Kubernetes Secret.
 
-## Set up (once, and after a rebuild)
+## Set up (once, after a rebuild, and after a signing key change)
 
 ```powershell
 gcloud auth login
@@ -13,7 +13,7 @@ gcloud auth login
 ./argocd/external-secrets/setup-google.ps1 -Project <project-id>
 ```
 
-Commit the project ID it writes into `store.yaml`, and merge. Argo CD installs the operator.
+Commit what it writes into `store.yaml`, and merge. Argo CD installs the operator.
 Check it with `kubectl get clustersecretstore google`, which should say `Valid`.
 
 ## Adding a secret
@@ -32,8 +32,11 @@ Check it with `kubectl get clustersecretstore google`, which should say `Valid`.
 - An app's `ExternalSecret` is in its file in `7-all-the-apps`. Those for cluster parts (Velero,
   Cloudflare, AdGuard) and for Screen Hub are in [`cluster.yaml`](cluster.yaml).
 - The Cloudflare tunnel's credentials stay with cloudflare-operator, which creates them.
-- The only Secret made by hand is `external-secrets/gcpsm-credentials`, a read-only key. Losing it
-  costs nothing: delete it and run the script again for a new one.
+- There is no Google key. The operator signs in with
+  [Workload Identity Federation](https://cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes):
+  Google trusts short-lived tokens that the cluster signs for one ServiceAccount, and lets it read
+  only. Google holds a copy of the cluster's public signing keys, so a rebuild or a new signing key
+  stops syncing until the script runs again. Secrets already in the cluster stay.
 - Argo CD's webhook secret and notification values, and velero-ui's two Secrets, are merged into
   Secrets their installers make. velero-ui reads its admin password at start, so restart `vui-api`
   after changing it.
