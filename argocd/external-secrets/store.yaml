@@ -5,8 +5,9 @@ metadata:
   annotations:
     catalog.frostbit.in/purpose: Fills Kubernetes Secrets from Google Secret Manager
 ---
-# Where every ExternalSecret reads from. The key it signs in with is the one Secret made by hand
-# (setup-google.ps1 makes it).
+# Where every ExternalSecret reads from. It signs in with Workload Identity Federation: Google trusts
+# tokens this cluster signs for one ServiceAccount (serviceaccount.yaml), so there is no key to keep.
+# setup-google.ps1 sets up Google's side and writes projectID and audience.
 apiVersion: external-secrets.io/v1
 kind: ClusterSecretStore
 metadata:
@@ -20,8 +21,8 @@ spec:
     gcpsm:
       projectID: genuine-ether-190515
       auth:
-        secretRef:
-          secretAccessKeySecretRef:
-            name: gcpsm-credentials
+        workloadIdentityFederation:
+          audience: //iam.googleapis.com/projects/894262699412/locations/global/workloadIdentityPools/homelab/providers/kubernetes
+          serviceAccountRef:
+            name: gcp-reader
             namespace: external-secrets
-            key: secret-access-credentials
