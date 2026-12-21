@@ -19,7 +19,7 @@
       "type": "string"
     },
     {
-      "name": "TF_VAR_cloudflare_api_token - b9rcgv18hi",
+      "name": "TF_VAR_cloudflare_api_token - ywtpyazg0w",
       "type": "string"
     },
     {
@@ -37,6 +37,12 @@
       "url": "https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git",
       "branch": "main",
       "key": "None"
+    },
+    {
+      "name": "updog",
+      "url": "https://github.com/milagrofrost/updog.git",
+      "branch": "main",
+      "key": "None"
     }
   ],
   "inventories": [
@@ -47,19 +53,19 @@
       "contents": "default"
     },
     {
-      "name": "default - 9t8wbz07jo",
+      "name": "default - az5hatgeoz",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - sd9b3vormt",
+      "name": "default - c8gjj6krgq",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - x4fwaax106",
+      "name": "default - x62s4ndepj",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
@@ -75,6 +81,12 @@
       "type": "static",
       "key": "proxmox-ssh",
       "contents": "[proxmox]\n<ip>"
+    },
+    {
+      "name": "router",
+      "type": "static",
+      "key": "proxmox-ssh",
+      "contents": "[router]\n<ip> ansible_user=<user> ansible_python_interpreter=/usr/bin/python3"
     }
   ],
   "variable_groups": [
@@ -121,7 +133,7 @@
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - sd9b3vormt",
+      "inventory": "default - az5hatgeoz",
       "variable_groups": [
         "cloudflare-drift",
         "cloudflare-apply"
@@ -135,7 +147,7 @@
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - 9t8wbz07jo",
+      "inventory": "default - x62s4ndepj",
       "variable_groups": [
         "drift-check",
         "cloudflare-drift"
@@ -180,6 +192,17 @@
       "suppress_success_alerts": false
     },
     {
+      "name": "Deploy Updog router",
+      "app": "ansible",
+      "playbook": "router/deploy.yml",
+      "repository": "updog",
+      "inventory": "router",
+      "variable_groups": [],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
       "name": "Drift check: Pi scripts",
       "app": "ansible",
       "playbook": "pi/deploy.yml",
@@ -210,6 +233,21 @@
       "suppress_success_alerts": false
     },
     {
+      "name": "Drift check: Updog router",
+      "app": "ansible",
+      "playbook": "router/deploy.yml",
+      "repository": "updog",
+      "inventory": "router",
+      "variable_groups": [],
+      "arguments": [
+        "--check",
+        "--diff",
+        "--extra-vars=fail_on_drift=true"
+      ],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
       "name": "Proxmox Terraform",
       "app": "terraform",
       "playbook": "2-terraform/files",
@@ -227,7 +265,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - x4fwaax106",
+      "inventory": "default - c8gjj6krgq",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
@@ -268,6 +306,16 @@
       "name": "Nightly drift: Proxmox host scripts",
       "template": "Drift check: Proxmox host scripts",
       "cron_utc": "20 8 * * *",
+      "active": true,
+      "run_options": {
+        "diff": true,
+        "dry_run": true
+      }
+    },
+    {
+      "name": "Nightly drift: Updog router",
+      "template": "Drift check: Updog router",
+      "cron_utc": "10 8 * * *",
       "active": true,
       "run_options": {
         "diff": true,

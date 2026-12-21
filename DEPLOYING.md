@@ -66,6 +66,8 @@ published app still asks for a sign-in.
 
 - **Secrets.** Tokens, passwords, keys and the Telegram bot stay on the hosts or in Semaphore's store.
 - **Device settings.** The router and AdGuard settings, NFS exports, and Proxmox storage and backup
-  jobs live on the machines and aren't versioned yet.
+  jobs live on the machines and aren't versioned yet. The exception is UpDog's scripts on the router:
+  they live in the [updog repo](https://github.com/milagrofrost/updog) and are installed by the
+  "Deploy Updog router" Semaphore template, with a nightly "Drift check: Updog router".
 - **Semaphore's own settings** (templates, schedules) live in its database, backed up nightly. A copy
   with the secrets left out is in [semaphore/settings.json](semaphore/settings.json).
