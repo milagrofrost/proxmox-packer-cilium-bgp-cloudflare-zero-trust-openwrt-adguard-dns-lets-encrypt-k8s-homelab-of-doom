@@ -40,17 +40,6 @@ metadata:
   annotations:
     catalog.frostbit.in/purpose: "Gatus: checks every service each minute, keeps the history and alerts on Telegram"
 ---
-apiVersion: v1
-data:
-  api-token: aGVsbG8NCg==
-kind: Secret
-metadata:
-  annotations:
-    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
-  labels: {app: gatus}
-  name: cloudflare-api-token-secret
-  namespace: gatus
----
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:

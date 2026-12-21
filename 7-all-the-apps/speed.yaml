@@ -22,20 +22,6 @@ spec:
 
 
 apiVersion: v1
-data:
-  api-token: aGVsbG8NCg==
-kind: Secret
-metadata:
-  annotations:
-    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
-  labels:
-    app: speed
-  name: cloudflare-api-token-secret
-  namespace: speed
----
-
-
-apiVersion: v1
 kind: Service
 metadata:
   labels:
