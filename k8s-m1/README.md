@@ -1,7 +1,16 @@
 # Control plane (k8s-m1): database copies
 
-One job that runs on the Kubernetes control plane (`k8s-m1`, 10.10.101.251). This is a copy of what runs
-there, taken on 2026-12-17 (the files are byte for byte the same as on the host).
+One job that runs on the Kubernetes control plane (`k8s-m1`, 10.10.101.251), deployed from this folder
+with Ansible.
+
+## Quick start
+
+```bash
+ansible-playbook -i k8s-m1, -u packer k8s-m1/deploy.yml --check --diff   # dry run: changes nothing
+ansible-playbook -i k8s-m1, -u packer k8s-m1/deploy.yml                  # deploy
+```
+
+Use 10.10.101.251 if the name doesn't resolve from where you run it.
 
 ## What runs, and when
 
@@ -18,15 +27,16 @@ see [RESTORE.md](../RESTORE.md).
 sudo /usr/local/sbin/app-db-dumps.sh    # prints OK, or FAIL and the app names; log is /var/log/app-db-dumps.log
 ```
 
-## Install it by hand
+## Deploying and drift
 
-There is no Ansible playbook for this host yet, so nothing checks that the host still matches these files.
-
-```bash
-# On k8s-m1, as root, from this folder
-install -m 0755 app-db-dumps.sh /usr/local/sbin/
-install -m 0644 app-db-dumps.cron /etc/cron.d/app-db-dumps    # cron ignores names with a dot
-```
+- **Files:** [`app-db-dumps.sh`](app-db-dumps.sh) goes to `/usr/local/sbin`, [`app-db-dumps.cron`](app-db-dumps.cron)
+  to `/etc/cron.d/app-db-dumps`. [`deploy.yml`](deploy.yml) installs both and refuses any host that is not
+  the control plane.
+- **Edited on the host?** A dry run with `-e fail_on_drift=true` fails and shows the difference.
+- **Stray files:** the [node playbook](../k8s-nodes/README.md) looks for them on all three nodes, this one
+  included.
+- **In Semaphore:** make a template as described in [`deploy.yml`](deploy.yml), then refresh
+  [`semaphore/settings.json`](../semaphore/settings.json) (see [its README](../semaphore/README.md)).
 
 ## Things to know
 
@@ -35,7 +45,7 @@ install -m 0644 app-db-dumps.cron /etc/cron.d/app-db-dumps    # cron ignores nam
   before this script, and nothing refreshes it.
 - **The comment about MyBibliotheca is out of date.** It says the database is on k8s-w2's own disk. Its volume
   is on NFS (`/nfsshare/apps/mybibliotheca-postgres`, see `7-all-the-apps/mybibliotheca-db.yaml`). The copy is
-  left as it is on the host, so the files stay identical. Fix the comment here and on the host together.
+  left as it is for now. Fix it here, then deploy.
 - **It runs inside the pods** with the admin kubeconfig (`/etc/kubernetes/admin.conf`), so it works only on the
   control plane.
 - **Each new copy replaces the last good one only when the new one is finished and checked**, so a failed

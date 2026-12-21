@@ -1,0 +1,51 @@
+# Deploys the nightly database copies to the Kubernetes control plane (k8s-m1). Nowhere else: the
+# script works through the control plane's admin kubeconfig.
+#
+# In Semaphore: Task Templates -> New -> Ansible Playbook, playbook k8s-m1/deploy.yml, an inventory
+# holding only k8s-m1, and an SSH key for the `packer` user (it has passwordless sudo). Run it with
+# "Dry run" ticked first: --check --diff shows what would change and changes nothing.
+#
+# To be told when the host drifts from the repo, schedule a dry run with
+#   --check --diff -e fail_on_drift=true
+#
+# Files that nothing in this repo installs are looked for by ../k8s-nodes/deploy.yml, which covers
+# all three nodes. A file added here must be listed in its known_files too.
+- name: Deploy the database copies to the control plane
+  hosts: all
+  become: true
+  vars:
+    fail_on_drift: false
+  tasks:
+    - name: Look for the admin kubeconfig
+      ansible.builtin.stat:
+        path: /etc/kubernetes/admin.conf
+      register: admin_conf
+
+    - name: Stop if this is not the control plane
+      ansible.builtin.assert:
+        that: admin_conf.stat.exists
+        fail_msg: "Run this on the control plane only: /etc/kubernetes/admin.conf is not here."
+
+    - name: Install the database copy script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/app-db-dumps.sh"
+        dest: /usr/local/sbin/app-db-dumps.sh
+        owner: root
+        group: root
+        mode: "0755"
+      register: drift_script
+
+    # cron ignores file names with a dot, so the .cron file is installed without the extension.
+    - name: Install the cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/app-db-dumps.cron"
+        dest: /etc/cron.d/app-db-dumps
+        owner: root
+        group: root
+        mode: "0644"
+      register: drift_cron
+
+    - name: Fail if the host differs from the repo (drift check only)
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
+      vars:
+        drift_results: "{{ [drift_script, drift_cron] }}"

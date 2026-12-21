@@ -73,6 +73,16 @@ else
     fail "a normal deploy reports strays but doesn't fail"
 fi
 
+echo x > "$sbin/snap-x-1.mount"
+run "$all_three" "$watch" "$root" --check -e fail_on_drift=true -e '{"unmanaged_ignore": ["snap-*.mount"]}'
+rc=$?
+if [ "$rc" -eq 0 ] && said "Nothing on the host sits outside the repo"; then
+    pass "names matching unmanaged_ignore are skipped"
+else
+    fail "names matching unmanaged_ignore are skipped"
+fi
+rm "$sbin/snap-x-1.mount"
+
 # Every file in this folder belongs to the base-files package, so none of them may be flagged.
 owned_dir=/usr/share/doc/base-files
 if [ -n "$(find "$owned_dir" -type f 2>/dev/null | head -1)" ]; then

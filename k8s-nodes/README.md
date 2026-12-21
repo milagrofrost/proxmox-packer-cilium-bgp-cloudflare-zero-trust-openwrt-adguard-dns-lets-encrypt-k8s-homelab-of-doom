@@ -26,4 +26,6 @@ Use the nodes' addresses (10.10.101.251 to .253) if the names don't resolve from
   if a node differs from the repo) use the inventory `k8s-nodes`. Semaphore's key is authorized for the
   `packer` user on each node. The record is [`semaphore/settings.json`](../semaphore/settings.json) (see
   [its README](../semaphore/README.md)).
-- **Not checked for stray files yet:** see the note in [`deploy.yml`](deploy.yml).
+- **Stray files:** the drift check also fails on a script, cron job or service unit that nothing in this
+  repo installs ([how](../ansible/README.md)). What belongs on the nodes is listed in `known_files` in
+  [`deploy.yml`](deploy.yml), including the control plane's [database copies](../k8s-m1/README.md).
