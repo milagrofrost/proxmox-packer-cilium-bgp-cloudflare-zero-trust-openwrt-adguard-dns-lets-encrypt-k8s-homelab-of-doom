@@ -69,5 +69,7 @@ published app still asks for a sign-in.
   jobs live on the machines and aren't versioned yet. The exception is UpDog's scripts on the router:
   they live in the [updog repo](https://github.com/milagrofrost/updog) and are installed by the
   "Deploy Updog router" Semaphore template, with a nightly "Drift check: Updog router".
+  The router backup script and its two helpers are installed the same way from a private repo, by "Deploy
+  router backup scripts", and the nightly "Drift check: router backup" also fails if backups stop.
 - **Semaphore's own settings** (templates, schedules) live in its database, backed up nightly. A copy
   with the secrets left out is in [semaphore/settings.json](semaphore/settings.json).
