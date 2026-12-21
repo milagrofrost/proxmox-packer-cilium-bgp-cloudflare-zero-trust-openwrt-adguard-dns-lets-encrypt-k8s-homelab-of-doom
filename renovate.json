@@ -4,8 +4,14 @@
     "config:recommended"
   ],
   "enabledManagers": [
-    "kubernetes"
+    "kubernetes",
+    "argocd"
   ],
+  "argocd": {
+    "managerFilePatterns": [
+      "/^argocd/apps/.+\\.yaml$/"
+    ]
+  },
   "kubernetes": {
     "managerFilePatterns": [
       "/^7-all-the-apps/.+\\.ya?ml$/"
@@ -17,6 +23,13 @@
   "prConcurrentLimit": 5,
   "prHourlyLimit": 5,
   "packageRules": [
+    {
+      "description": "external-secrets 2.14 and newer are tested on Kubernetes 1.37, not 1.36. Remove this rule after the cluster upgrade.",
+      "matchPackageNames": [
+        "external-secrets"
+      ],
+      "allowedVersions": "<2.14.0"
+    },
     {
       "description": "An image with a digest but no version tag would follow latest, which can jump a major version. Leave it alone.",
       "matchUpdateTypes": [

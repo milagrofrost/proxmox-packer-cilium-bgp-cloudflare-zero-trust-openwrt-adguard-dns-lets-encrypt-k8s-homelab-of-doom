@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: external-secrets
+  annotations:
+    catalog.frostbit.in/purpose: Fills Kubernetes Secrets from Google Secret Manager
+---
+# Where every ExternalSecret reads from. The key it signs in with is the one Secret made by hand
+# (setup-google.ps1 makes it).
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: google
+  annotations:
+    # Its type only exists once the chart is in.
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  provider:
+    gcpsm:
+      projectID: genuine-ether-190515
+      auth:
+        secretRef:
+          secretAccessKeySecretRef:
+            name: gcpsm-credentials
+            namespace: external-secrets
+            key: secret-access-credentials
