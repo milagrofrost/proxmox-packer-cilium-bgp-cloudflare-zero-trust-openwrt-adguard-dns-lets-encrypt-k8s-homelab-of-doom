@@ -18,8 +18,13 @@ Check it with `kubectl get clustersecretstore google`, which should say `Valid`.
 
 ## Adding a secret
 
-1. Create it in Secret Manager, named `<namespace>-<secret name>`. A secret with several keys is one
-   JSON object, so it counts once.
+1. Create it in Secret Manager, named `<namespace>-<secret name>`, or just `<secret name>` if
+   several apps share it. A secret with several keys is one JSON object, so it counts once. One that
+   is already in the cluster can be copied without showing it:
+
+   ```powershell
+   ./argocd/external-secrets/copy-to-google.ps1 -Namespace <namespace> -Name <secret name>
+   ```
 2. Put an `ExternalSecret` in the app's file, pointing at the `google` store.
 
 ## Details

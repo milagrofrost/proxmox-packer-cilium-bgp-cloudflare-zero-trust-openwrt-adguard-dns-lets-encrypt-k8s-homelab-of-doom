@@ -24,10 +24,8 @@
 # Before the first apply:
 #   - on the NFS server, create /nfsshare/apps/gatus owned by uid 1000
 #
-# Secret, created by hand after the apply and never committed. Without it Gatus still runs and shows the
-# page, it just can't message you. Use the same bot as the other alerts:
-#   a file telegram.env with lines token=... and chat_id=...
-#       kubectl -n gatus create secret generic telegram --from-env-file=telegram.env
+# The "telegram" Secret comes from Google Secret Manager (see argocd/external-secrets). Without it
+# Gatus still runs and shows the page, it just can't message you. After the value changes:
 #       kubectl -n gatus rollout restart deploy/deploy
 #
 # Status page: https://gatus.frostbit.in, at home and through the Cloudflare tunnel, or
@@ -52,6 +50,20 @@ metadata:
   labels: {app: gatus}
   name: cloudflare-api-token-secret
   namespace: gatus
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: gatus}
+  name: telegram
+  namespace: gatus
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: telegram, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: telegram}
 ---
 apiVersion: v1
 kind: PersistentVolume
