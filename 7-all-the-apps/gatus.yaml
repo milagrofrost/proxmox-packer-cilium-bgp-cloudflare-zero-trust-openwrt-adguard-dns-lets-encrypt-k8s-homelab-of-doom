@@ -135,6 +135,31 @@ data:
       interval: 1m
       conditions: ["[CONNECTED] == true"]
       alerts: [{type: telegram}]
+    # The barn cameras, reached through the barn Pi: the video port each one streams on.
+    - name: Barn camera 211
+      group: Barn
+      url: tcp://192.168.0.211:554
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+    - name: Barn camera 212
+      group: Barn
+      url: tcp://192.168.0.212:554
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+    - name: Barn camera 213
+      group: Barn
+      url: tcp://192.168.0.213:554
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
+    - name: Barn camera 214
+      group: Barn
+      url: tcp://192.168.0.214:554
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
 ---
 apiVersion: v1
 kind: ConfigMap
