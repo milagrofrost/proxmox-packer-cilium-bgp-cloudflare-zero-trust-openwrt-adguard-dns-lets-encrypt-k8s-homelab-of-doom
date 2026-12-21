@@ -26,3 +26,6 @@ spec:
           serviceAccountRef:
             name: gcp-reader
             namespace: external-secrets
+            # The operator asks for the token with only these, so the audience is repeated here.
+            audiences:
+            - //iam.googleapis.com/projects/894262699412/locations/global/workloadIdentityPools/homelab/providers/kubernetes

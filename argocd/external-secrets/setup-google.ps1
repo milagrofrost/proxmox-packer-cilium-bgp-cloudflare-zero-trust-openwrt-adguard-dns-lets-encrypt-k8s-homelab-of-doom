@@ -78,5 +78,5 @@ if ($one) {
 
 $store = Join-Path $PSScriptRoot 'store.yaml'
 (Get-Content $store -Raw) -replace '(?m)^(\s*projectID: )\S+', "`${1}$Project" `
-    -replace '(?m)^(\s*audience: )\S+', "`${1}$audience" | Set-Content $store -NoNewline
+    -replace '//iam\.googleapis\.com/projects/\d+/locations/global/workloadIdentityPools/[\w-]+/providers/[\w-]+', $audience | Set-Content $store -NoNewline
 Write-Host "Done. Commit $store."
