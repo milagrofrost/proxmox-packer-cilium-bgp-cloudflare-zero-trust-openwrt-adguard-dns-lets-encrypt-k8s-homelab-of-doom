@@ -7,15 +7,29 @@
 #
 # Nothing here serves a page, so there is no Gateway or tunnel.
 #
-# Before the first run, create the Secret with an R2 token that can write to that bucket only:
-#   kubectl -n flying-k8s create secret generic aws-credentials --from-literal=AWS_ACCESS_KEY_ID=...
-#     --from-literal=AWS_SECRET_ACCESS_KEY=... --from-literal=R2_ACCOUNT_ID_URL=https://<account>.r2.cloudflarestorage.com
+# The "aws-credentials" Secret holds an R2 token that can write to that bucket only. It comes from Google
+# Secret Manager: flying-k8s-aws-credentials, with keys AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
+# R2_ACCOUNT_ID_URL (https://<account>.r2.cloudflarestorage.com).
 apiVersion: v1
 kind: Namespace
 metadata:
   annotations:
     catalog.frostbit.in/purpose: Uploads cluster metrics to R2 for the flying toasters page
   name: flying-k8s
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: flying-k8s}
+  name: aws-credentials
+  namespace: flying-k8s
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: aws-credentials, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: flying-k8s-aws-credentials}
 ---
 apiVersion: v1
 kind: ServiceAccount

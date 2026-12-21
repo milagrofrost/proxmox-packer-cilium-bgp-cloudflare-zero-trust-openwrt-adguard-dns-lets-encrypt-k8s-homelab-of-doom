@@ -7,6 +7,20 @@ metadata:
     catalog.frostbit.in/purpose: "Time-series database. Speedtest Tracker writes its results here for Grafana."
   name: influxdb
 ---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: influxdb}
+  name: influxdb-init
+  namespace: influxdb
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: influxdb-init, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: influxdb-influxdb-init}
+---
 
 
 apiVersion: v1
@@ -103,7 +117,7 @@ spec:
         name: container
         env:
         # First start only: creates the admin user, org, bucket and token. Ignored once /var/lib/influxdb2 has data.
-        # The secret "influxdb-init" is created by hand (see the pull request), never committed.
+        # The secret "influxdb-init" comes from Google Secret Manager: influxdb-influxdb-init.
         - name: DOCKER_INFLUXDB_INIT_MODE
           value: setup
         - name: DOCKER_INFLUXDB_INIT_ORG
