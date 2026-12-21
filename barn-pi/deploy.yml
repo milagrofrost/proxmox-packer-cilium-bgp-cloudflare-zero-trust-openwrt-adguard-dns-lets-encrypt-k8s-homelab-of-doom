@@ -65,6 +65,33 @@
         group: root
         mode: "0644"
 
+    # Made by hand, once: the camera password is not in the repo (see README.md).
+    - name: Look for the camera login
+      ansible.builtin.stat:
+        path: /etc/barn-cameras.env
+      register: camera_env
+
+    - name: Stop if the camera login is missing
+      ansible.builtin.assert:
+        that: camera_env.stat.exists
+        fail_msg: "Create /etc/barn-cameras.env first (see barn-pi/README.md)."
+
+    - name: Install the camera snapshot script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/camera-snapshots.sh"
+        dest: /usr/local/sbin/camera-snapshots.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install its cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/camera-snapshots.cron"
+        dest: /etc/cron.d/camera-snapshots
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: Folder for systemd settings
       ansible.builtin.file:
         path: /etc/systemd/system.conf.d
