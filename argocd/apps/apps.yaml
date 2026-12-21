@@ -25,7 +25,7 @@ spec:
         # Let the API server fill in its defaults before comparing, or HTTPRoutes always look out of sync.
         argocd.argoproj.io/compare-options: ServerSideDiff=true
     spec:
-      project: default
+      project: apps
       source:
         repoURL: https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git
         targetRevision: main

@@ -1,0 +1,74 @@
+# What the apps may create. Without these, a file in 7-all-the-apps could put anything anywhere,
+# including a pod next to the cluster's own secrets. External Secrets and argocd-apps stay in
+# `default`. A new cluster-wide object needs its name here.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: apps
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  sourceRepos:
+  - https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git
+  # Any namespace but those of the cluster's own parts, and Screen Hub's.
+  destinations:
+  - {server: https://kubernetes.default.svc, namespace: '*'}
+  - {server: https://kubernetes.default.svc, namespace: '!argocd'}
+  - {server: https://kubernetes.default.svc, namespace: '!cert-manager'}
+  - {server: https://kubernetes.default.svc, namespace: '!cilium-secrets'}
+  - {server: https://kubernetes.default.svc, namespace: '!cloudflare-operator-system'}
+  - {server: https://kubernetes.default.svc, namespace: '!default'}
+  - {server: https://kubernetes.default.svc, namespace: '!external-secrets'}
+  - {server: https://kubernetes.default.svc, namespace: '!kube-*'}
+  - {server: https://kubernetes.default.svc, namespace: '!kubernetes-dashboard'}
+  - {server: https://kubernetes.default.svc, namespace: '!screenhub'}
+  - {server: https://kubernetes.default.svc, namespace: '!velero'}
+  - {server: https://kubernetes.default.svc, namespace: '!velero-ui'}
+  clusterResourceWhitelist:
+  - {group: '', kind: Namespace}
+  - {group: '', kind: PersistentVolume}
+  - {group: cilium.io, kind: CiliumLoadBalancerIPPool}
+  # By name. What these roles may grant is limited in guards.yaml.
+  - {group: rbac.authorization.k8s.io, kind: ClusterRole, name: catalog-read}
+  - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding, name: catalog-read}
+  - {group: rbac.authorization.k8s.io, kind: ClusterRole, name: flyingk8s-metrics-role}
+  - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding, name: flyingk8s-metrics-rolebinding}
+  # Nor may an app redefine one of those namespaces.
+  clusterResourceBlacklist:
+  - {group: '', kind: Namespace, name: argocd}
+  - {group: '', kind: Namespace, name: cert-manager}
+  - {group: '', kind: Namespace, name: cilium-secrets}
+  - {group: '', kind: Namespace, name: cloudflare-operator-system}
+  - {group: '', kind: Namespace, name: default}
+  - {group: '', kind: Namespace, name: external-secrets}
+  - {group: '', kind: Namespace, name: kube-system}
+  - {group: '', kind: Namespace, name: kubernetes-dashboard}
+  - {group: '', kind: Namespace, name: screenhub}
+  - {group: '', kind: Namespace, name: velero}
+  - {group: '', kind: Namespace, name: velero-ui}
+  # Other ways to fetch or send secrets than an ExternalSecret.
+  namespaceResourceBlacklist:
+  - {group: external-secrets.io, kind: SecretStore}
+  - {group: external-secrets.io, kind: PushSecret}
+  - {group: generators.external-secrets.io, kind: '*'}
+---
+# Screen Hub's manifests come from another repo, so they get their own namespace and nothing else.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: screenhub
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  sourceRepos:
+  - https://github.com/milagrofrost/screen-hub.git
+  destinations:
+  - {server: https://kubernetes.default.svc, namespace: screenhub}
+  clusterResourceWhitelist:
+  - {group: '', kind: Namespace, name: screenhub}
+  namespaceResourceBlacklist:
+  - {group: external-secrets.io, kind: SecretStore}
+  - {group: external-secrets.io, kind: PushSecret}
+  - {group: generators.external-secrets.io, kind: '*'}

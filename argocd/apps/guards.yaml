@@ -1,0 +1,87 @@
+# Which values an ExternalSecret may ask Google for. The store can read all of them, so without this
+# any namespace could ask for any secret. The rule: <namespace>-<name of the ExternalSecret>.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: external-secret-keys
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [external-secrets.io]
+      apiVersions: [v1]
+      operations: [CREATE, UPDATE]
+      resources: [externalsecrets]
+  variables:
+  - name: data
+    expression: "has(object.spec.data) ? object.spec.data : []"
+  - name: dataFrom
+    expression: "has(object.spec.dataFrom) ? object.spec.dataFrom : []"
+  - name: keys
+    expression: >-
+      variables.data.map(d, d.remoteRef.key) +
+      variables.dataFrom.filter(d, has(d.extract)).map(d, d.extract.key)
+  # Names that don't follow the rule: shared secrets, and one that kept its old name.
+  - name: allowed
+    expression: >-
+      [request.namespace + '-' + object.metadata.name] +
+      (request.namespace in ['gatus', 'gdrive'] ? ['telegram'] : []) +
+      (request.namespace == 'cert-manager' && object.metadata.name == 'cloudflare-api-token-secret'
+        ? ['default-cloudflare-api-token-secret'] : [])
+  # A namespace called cloudflare-operator must not reach cloudflare-operator-system-... by naming.
+  - name: own
+    expression: "['argocd', 'cert-manager', 'cloudflare-operator-system', 'velero', 'velero-ui']"
+  validations:
+  - expression: >-
+      has(object.spec.secretStoreRef) && object.spec.secretStoreRef.name == 'google' &&
+      has(object.spec.secretStoreRef.kind) && object.spec.secretStoreRef.kind == 'ClusterSecretStore'
+    message: An ExternalSecret reads from the google ClusterSecretStore.
+  - expression: >-
+      variables.data.all(d, !has(d.sourceRef)) &&
+      variables.dataFrom.all(d, has(d.extract) && !has(d.find) && !has(d.sourceRef))
+    message: Name each secret. Searching, generators and other stores are not allowed.
+  - expression: >-
+      variables.keys.all(k, k in variables.allowed &&
+        (request.namespace in variables.own || !variables.own.exists(p, k.startsWith(p + '-'))))
+    messageExpression: >-
+      'An ExternalSecret may only ask for ' + request.namespace + '-' + object.metadata.name +
+      ' (exceptions are listed in argocd/apps/guards.yaml).'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: external-secret-keys
+spec:
+  policyName: external-secret-keys
+  validationActions: [Deny]
+---
+# The two cluster-wide roles that apps may have (projects.yaml) can look, but not at Secrets.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: app-cluster-roles
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [rbac.authorization.k8s.io]
+      apiVersions: [v1]
+      operations: [CREATE, UPDATE]
+      resources: [clusterroles]
+  matchConditions:
+  - name: app-roles
+    expression: "object.metadata.name in ['catalog-read', 'flyingk8s-metrics-role']"
+  validations:
+  - expression: >-
+      !has(object.aggregationRule) && (!has(object.rules) || object.rules.all(r,
+        r.verbs.all(v, v in ['get', 'list', 'watch']) &&
+        has(r.resources) && r.resources.all(x, x != 'secrets' && !x.contains('*'))))
+    message: An app's cluster-wide role may only get, list and watch, never Secrets or everything.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: app-cluster-roles
+spec:
+  policyName: app-cluster-roles
+  validationActions: [Deny]
