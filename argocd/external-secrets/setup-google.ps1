@@ -21,7 +21,7 @@ gcloud projects add-iam-policy-binding $Project --member "serviceAccount:$accoun
     --role roles/secretmanager.secretAccessor --condition None --format none
 
 # The store's namespace, and those that cluster.yaml puts Secrets in, so a rebuild can't stall on one.
-foreach ($name in $namespace, 'velero', 'velero-ui', 'argocd', 'cert-manager', 'cloudflare-operator-system') {
+foreach ($name in $namespace, 'velero', 'velero-ui', 'argocd', 'cert-manager', 'cloudflare-operator-system', 'screenhub') {
     if (-not (kubectl get namespace $name --ignore-not-found -o name)) { kubectl create namespace $name }
 }
 

@@ -142,3 +142,21 @@ spec:
   target: {name: velero-watchdog-config, creationPolicy: Merge}
   dataFrom:
   - extract: {key: velero-ui-velero-watchdog-config}
+---
+# Screen Hub's manifests live in their own repo, which stays free of anything about this cluster, so its
+# OpenAI key is named here.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: openai
+  namespace: screenhub
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: openai, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: screenhub-openai}
