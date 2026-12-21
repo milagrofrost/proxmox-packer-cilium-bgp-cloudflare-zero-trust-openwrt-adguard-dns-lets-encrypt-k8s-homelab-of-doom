@@ -79,3 +79,20 @@ spec:
   target: {name: cloudflare-secrets, creationPolicy: Orphan}
   dataFrom:
   - extract: {key: cloudflare-operator-system-cloudflare-secrets}
+---
+# The same token again: certificates are issued with this copy.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: cloudflare-api-token-secret
+  namespace: cert-manager
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: cloudflare-api-token-secret, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: default-cloudflare-api-token-secret}
