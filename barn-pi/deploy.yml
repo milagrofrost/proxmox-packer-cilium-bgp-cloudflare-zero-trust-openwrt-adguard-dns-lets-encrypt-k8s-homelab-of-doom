@@ -1,0 +1,91 @@
+# Sets up the barn Pi: the offline watcher, automatic security updates, Tailscale's own auto-update and
+# the hardware watchdog. See README.md. Dry-run it first with --check --diff.
+#
+# On the Pi:      ansible-playbook -i localhost, -c local barn-pi/deploy.yml --check --diff
+# From elsewhere: ansible-playbook -i PI_ADDRESS, -u YOUR_USER barn-pi/deploy.yml --check --diff
+- name: Set up the barn Pi
+  hosts: all
+  become: true
+  tasks:
+    - name: Install unattended-upgrades
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+
+    - name: Turn on the daily update run
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+
+    # Debian's default list covers Debian and its security updates. Raspberry Pi's own packages
+    # (kernel, firmware) are left to a manual upgrade, so nothing changes the boot files unattended.
+    - name: Reboot at 04:00 when an update needs it
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/52barn-unattended-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          Unattended-Upgrade::Automatic-Reboot "true";
+          Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+
+    - name: Look at Tailscale's settings
+      ansible.builtin.command: tailscale debug prefs
+      register: prefs
+      changed_when: false
+      check_mode: false
+
+    - name: Let Tailscale update itself
+      ansible.builtin.command: tailscale set --auto-update
+      when: not (prefs.stdout | from_json).AutoUpdate.Apply
+
+    # Without the home network's route, the Pi can't answer Semaphore at home.
+    - name: Accept the routes other machines advertise
+      ansible.builtin.command: tailscale set --accept-routes
+      when: not (prefs.stdout | from_json).RouteAll
+
+    - name: Install the offline watcher
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/barn-watch.sh"
+        dest: /usr/local/sbin/barn-watch.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install its cron entry
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/barn-watch.cron"
+        dest: /etc/cron.d/barn-watch
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Folder for systemd settings
+      ansible.builtin.file:
+        path: /etc/systemd/system.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The Pi's own watchdog resets the board if it hangs. 15 seconds is the longest it allows.
+    - name: Turn on the hardware watchdog
+      ansible.builtin.copy:
+        dest: /etc/systemd/system.conf.d/barn-watchdog.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Manager]
+          RuntimeWatchdogSec=15
+      register: watchdog
+
+    - name: Reload systemd for the watchdog
+      ansible.builtin.systemd:
+        daemon_reexec: true
+      when: watchdog is changed
