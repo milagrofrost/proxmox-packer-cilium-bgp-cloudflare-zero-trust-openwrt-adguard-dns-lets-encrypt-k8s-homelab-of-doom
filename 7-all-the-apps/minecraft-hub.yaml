@@ -2,8 +2,7 @@
 #
 # Before the first apply:
 #   - create /nfsshare/apps/minecraft-hub on the NFS server, owned by uid 1000
-#   - kubectl create namespace minecraft-hub
-#     kubectl -n minecraft-hub create secret generic rcon --from-literal=password=<random>
+# The "rcon" Secret comes from Google Secret Manager: minecraft-hub-rcon (see argocd/external-secrets).
 #
 # Add a map: copy a Java Edition save (the folder holding level.dat) into
 # apps/minecraft-hub/maps on the share. The mapwatcher sidecar imports it and adds
@@ -20,6 +19,20 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: minecraft-hub
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: minecraft-hub}
+  name: rcon
+  namespace: minecraft-hub
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: rcon, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: minecraft-hub-rcon}
 ---
 apiVersion: v1
 kind: PersistentVolume

@@ -40,8 +40,8 @@
 # show any range up to that long, quick ones or from/to dates. Plain appended lines, not a database file, because a
 # database on NFS has been corrupted before. Without the volume the page still works but only remembers the last hour.
 #
-# Secret, created by hand after the apply and never committed. Without it the page shows "Can't read the router".
-#   kubectl -n netmon create secret generic router --from-literal=password='<the netmon password on the router>'
+# The "router" Secret (the netmon password on the router) comes from Google Secret Manager: netmon-router (see
+# argocd/external-secrets). Without it the page shows "Can't read the router". After it changes:
 #   kubectl -n netmon rollout restart deploy/deploy
 #
 # Page: https://netmon.frostbit.in, behind the Cloudflare Access sign-in. It lists every device on the network and the
@@ -54,6 +54,20 @@ metadata:
   labels: {app: netmon}
   annotations:
     catalog.frostbit.in/purpose: "netmon: who uses the internet connection, per device and kind of traffic, from the router"
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: netmon}
+  name: router
+  namespace: netmon
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: router, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: netmon-router}
 ---
 apiVersion: v1
 data:
