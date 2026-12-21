@@ -5,6 +5,20 @@ metadata:
   labels:
     app: mybibliotheca
 ---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: mybibliotheca}
+  name: app-env
+  namespace: mybibliotheca
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: app-env, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: mybibliotheca-app-env}
+---
 apiVersion: v1
 kind: PersistentVolume
 metadata:

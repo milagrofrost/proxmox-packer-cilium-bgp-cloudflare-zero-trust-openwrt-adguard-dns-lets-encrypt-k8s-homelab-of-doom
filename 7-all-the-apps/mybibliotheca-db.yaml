@@ -1,7 +1,6 @@
 # Postgres and Redis for MyBibliotheca. Postgres keeps its data on NFS and is also dumped nightly to NFS.
-# Create the secret first, it isn't kept in this repo:
-#   kubectl -n mybibliotheca create secret generic app-env --from-literal=SECRET_KEY=... \
-#     --from-literal=SECURITY_PASSWORD_SALT=... --from-literal=POSTGRES_PASSWORD=...
+# The "app-env" Secret isn't kept in this repo. It comes from Google Secret Manager: mybibliotheca-app-env
+# (the ExternalSecret is in mybibliotheca.yaml). Keys: SECRET_KEY, SECURITY_PASSWORD_SALT, POSTGRES_PASSWORD.
 # On the NFS server first. This folder needs its own sync export, because the main export is async and
 # could lose committed database writes in a power cut:
 #   mkdir -p /nfsshare/apps/mybibliotheca-postgres && chown 70:70 /nfsshare/apps/mybibliotheca-postgres && chmod 700 /nfsshare/apps/mybibliotheca-postgres
