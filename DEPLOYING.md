@@ -71,5 +71,7 @@ published app still asks for a sign-in.
   "Deploy Updog router" Semaphore template, with a nightly "Drift check: Updog router".
   The router backup script and its two helpers are installed the same way from a private repo, by "Deploy
   router backup scripts", and the nightly "Drift check: router backup" also fails if backups stop.
+  The Wake-on-LAN relay comes from [homeass-pc-control](https://github.com/milagrofrost/homeass-pc-control),
+  installed by "Deploy wol-relay" and watched by "Drift check: wol-relay".
 - **Semaphore's own settings** (templates, schedules) live in its database, backed up nightly. A copy
   with the secrets left out is in [semaphore/settings.json](semaphore/settings.json).

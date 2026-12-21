@@ -19,7 +19,7 @@
       "type": "string"
     },
     {
-      "name": "TF_VAR_cloudflare_api_token - 5y7dmlefkh",
+      "name": "TF_VAR_cloudflare_api_token - 4r6sl3oema",
       "type": "string"
     },
     {
@@ -32,6 +32,12 @@
     }
   ],
   "repositories": [
+    {
+      "name": "homeass-pc-control",
+      "url": "https://github.com/milagrofrost/homeass-pc-control.git",
+      "branch": "main",
+      "key": "None"
+    },
     {
       "name": "homelab-k8s",
       "url": "https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git",
@@ -59,19 +65,19 @@
       "contents": "default"
     },
     {
-      "name": "default - 2lhn40kden",
+      "name": "default - 3rj0gkjxn7",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - b2mxucoupw",
+      "name": "default - a9bwirwtjc",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - f85rm0txhu",
+      "name": "default - jntmfg9li5",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
@@ -151,7 +157,7 @@
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - f85rm0txhu",
+      "inventory": "default - a9bwirwtjc",
       "variable_groups": [
         "cloudflare-drift",
         "cloudflare-apply"
@@ -165,7 +171,7 @@
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - b2mxucoupw",
+      "inventory": "default - 3rj0gkjxn7",
       "variable_groups": [
         "drift-check",
         "cloudflare-drift"
@@ -247,6 +253,17 @@
       "app": "ansible",
       "playbook": "deploy.yml",
       "repository": "openwrt-router-backup",
+      "inventory": "router",
+      "variable_groups": [],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Deploy wol-relay",
+      "app": "ansible",
+      "playbook": "router-wol-relay/deploy.yml",
+      "repository": "homeass-pc-control",
       "inventory": "router",
       "variable_groups": [],
       "arguments": [],
@@ -344,6 +361,21 @@
       "suppress_success_alerts": false
     },
     {
+      "name": "Drift check: wol-relay",
+      "app": "ansible",
+      "playbook": "router-wol-relay/deploy.yml",
+      "repository": "homeass-pc-control",
+      "inventory": "router",
+      "variable_groups": [],
+      "arguments": [
+        "--check",
+        "--diff",
+        "--extra-vars=fail_on_drift=true"
+      ],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
       "name": "Proxmox Terraform",
       "app": "terraform",
       "playbook": "2-terraform/files",
@@ -361,7 +393,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - 2lhn40kden",
+      "inventory": "default - jntmfg9li5",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
@@ -442,6 +474,16 @@
       "name": "Nightly drift: router backup",
       "template": "Drift check: router backup",
       "cron_utc": "5 9 * * *",
+      "active": true,
+      "run_options": {
+        "diff": true,
+        "dry_run": true
+      }
+    },
+    {
+      "name": "Nightly drift: wol-relay",
+      "template": "Drift check: wol-relay",
+      "cron_utc": "10 9 * * *",
       "active": true,
       "run_options": {
         "diff": true,
