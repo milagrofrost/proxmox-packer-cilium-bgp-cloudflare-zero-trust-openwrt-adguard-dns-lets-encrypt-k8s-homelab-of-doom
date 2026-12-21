@@ -19,6 +19,13 @@ Entry format:
 
 ---
 
+### D15: Flying K8s comes into the repo (2026-12-21)
+- Rule: new-app-or-public-name
+- Decided by: owner
+- What: The hand-applied `flying-k8s` deployment becomes `7-all-the-apps/flying-k8s.yaml`, rather than being deleted.
+- Why: The flying toasters demo still reads what it uploads.
+- Rule written: no.
+
 ### D14: Open WebUI counts as an app that keeps data (2026-12-21)
 - Rule: upgrade-check-held, change-the-rules
 - Decided by: owner (approved the upgrade, then asked for this change)
