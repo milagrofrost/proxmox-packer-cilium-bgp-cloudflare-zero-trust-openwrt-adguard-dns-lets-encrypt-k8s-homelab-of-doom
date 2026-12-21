@@ -21,6 +21,9 @@ Use the nodes' addresses (10.10.101.251 to .253) if the names don't resolve from
 - **Safe to run:** images a running container uses are never removed. A pod that later needs a removed
   image pulls it again, so the first start after a prune can be slow for a big image such as `ollama`.
 - **Run it now:** `sudo /usr/local/sbin/image-prune.sh` on a node.
-- **In Semaphore:** make a template as described in [`deploy.yml`](deploy.yml), then refresh
-  [`semaphore/settings.json`](../semaphore/settings.json) (see [its README](../semaphore/README.md)).
+- **In Semaphore:** the templates "Deploy Kubernetes node image clean-up" (start it by hand, with Dry Run
+  and Diff ticked first) and "Drift check: Kubernetes nodes" (a dry run every night at 08:50 UTC that fails
+  if a node differs from the repo) use the inventory `k8s-nodes`. Semaphore's key is authorized for the
+  `packer` user on each node. The record is [`semaphore/settings.json`](../semaphore/settings.json) (see
+  [its README](../semaphore/README.md)).
 - **Not checked for stray files yet:** see the note in [`deploy.yml`](deploy.yml).

@@ -19,7 +19,7 @@
       "type": "string"
     },
     {
-      "name": "TF_VAR_cloudflare_api_token - ywtpyazg0w",
+      "name": "TF_VAR_cloudflare_api_token - z72ey9ervm",
       "type": "string"
     },
     {
@@ -53,22 +53,28 @@
       "contents": "default"
     },
     {
-      "name": "default - az5hatgeoz",
+      "name": "default - 4lbgpm3y2j",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - c8gjj6krgq",
+      "name": "default - 7pytbf0upf",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
     },
     {
-      "name": "default - x62s4ndepj",
+      "name": "default - cjss9w6s6k",
       "type": "terraform-workspace",
       "key": null,
       "contents": "default"
+    },
+    {
+      "name": "k8s-nodes",
+      "type": "static",
+      "key": "proxmox-ssh",
+      "contents": "[k8s]\n<ip> ansible_user=<user>\n<ip> ansible_user=<user>\n<ip> ansible_user=<user>"
     },
     {
       "name": "pi",
@@ -133,7 +139,7 @@
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - az5hatgeoz",
+      "inventory": "default - 7pytbf0upf",
       "variable_groups": [
         "cloudflare-drift",
         "cloudflare-apply"
@@ -147,7 +153,7 @@
       "app": "terraform",
       "playbook": "4-zero-trust/terraform",
       "repository": "homelab-k8s",
-      "inventory": "default - x62s4ndepj",
+      "inventory": "default - 4lbgpm3y2j",
       "variable_groups": [
         "drift-check",
         "cloudflare-drift"
@@ -165,6 +171,17 @@
       "variable_groups": [
         "cloudflare-drift"
       ],
+      "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Deploy Kubernetes node image clean-up",
+      "app": "ansible",
+      "playbook": "k8s-nodes/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "k8s-nodes",
+      "variable_groups": [],
       "arguments": [],
       "ask_for_arguments_at_run": false,
       "suppress_success_alerts": false
@@ -199,6 +216,21 @@
       "inventory": "router",
       "variable_groups": [],
       "arguments": [],
+      "ask_for_arguments_at_run": false,
+      "suppress_success_alerts": false
+    },
+    {
+      "name": "Drift check: Kubernetes nodes",
+      "app": "ansible",
+      "playbook": "k8s-nodes/deploy.yml",
+      "repository": "homelab-k8s",
+      "inventory": "k8s-nodes",
+      "variable_groups": [],
+      "arguments": [
+        "--check",
+        "--diff",
+        "--extra-vars=fail_on_drift=true"
+      ],
       "ask_for_arguments_at_run": false,
       "suppress_success_alerts": false
     },
@@ -265,7 +297,7 @@
       "app": "terraform",
       "playbook": "2-terraform/files",
       "repository": "homelab-k8s",
-      "inventory": "default - c8gjj6krgq",
+      "inventory": "default - cjss9w6s6k",
       "variable_groups": [
         "proxmox-terraform",
         "drift-check"
@@ -290,6 +322,16 @@
       "active": true,
       "run_options": {
         "plan": true
+      }
+    },
+    {
+      "name": "Nightly drift: Kubernetes nodes",
+      "template": "Drift check: Kubernetes nodes",
+      "cron_utc": "50 8 * * *",
+      "active": true,
+      "run_options": {
+        "diff": true,
+        "dry_run": true
       }
     },
     {
