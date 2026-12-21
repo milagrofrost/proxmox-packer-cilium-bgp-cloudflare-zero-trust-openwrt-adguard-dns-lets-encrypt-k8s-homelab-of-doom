@@ -57,8 +57,7 @@ It is **public**.
 - The [Validate](.github/workflows/validate.yml) check enforces several of these. A new public
   hostname, or an exception to a rule, goes in `.github/validate/rules.yaml`; say so in the pull request.
 - Apps don't need a copy of the Cloudflare token for certificates: the `cloudflare-issuer`
-  ClusterIssuer reads the one in `cert-manager`. Only `ddns` declares its own, because it calls
-  Cloudflare itself.
+  ClusterIssuer reads the one in `cert-manager`.
 - Real secrets are never committed. They come from Google Secret Manager
   ([argocd/external-secrets](argocd/external-secrets/README.md)) or are created by hand.
 - LoadBalancer addresses come from the Cilium pool in `3-k8s-setup/files/lb-pool.yaml`.

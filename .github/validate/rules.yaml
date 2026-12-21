@@ -50,7 +50,6 @@ exceptions:
   purpose:
   - 7-all-the-apps/changedetect.yaml Namespace/changedetect
   - 7-all-the-apps/code.yaml Namespace/code
-  - 7-all-the-apps/ddns.yaml Namespace/ddns
   - 7-all-the-apps/dir.yaml Namespace/dir
   - 7-all-the-apps/draw.yaml Namespace/draw
   - 7-all-the-apps/esphome.yaml Namespace/esphome
