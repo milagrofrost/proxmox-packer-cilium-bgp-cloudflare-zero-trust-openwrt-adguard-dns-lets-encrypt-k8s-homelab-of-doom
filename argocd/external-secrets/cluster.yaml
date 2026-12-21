@@ -80,3 +80,65 @@ spec:
   target: {name: cloudflare-api-token-secret, creationPolicy: Orphan}
   dataFrom:
   - extract: {key: default-cloudflare-api-token-secret}
+---
+# Argo CD and velero-ui make these Secrets themselves (their installers), so these only merge values in:
+# other keys are left alone, and nothing happens until the Secret exists.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: argocd-notifications-secret
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  target: {name: argocd-notifications-secret, creationPolicy: Merge}
+  dataFrom:
+  - extract: {key: argocd-argocd-notifications-secret}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: argocd-secret
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  target: {name: argocd-secret, creationPolicy: Merge}
+  dataFrom:
+  - extract: {key: argocd-argocd-secret}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: vui-secret
+  namespace: velero-ui
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  target: {name: vui-secret, creationPolicy: Merge}
+  dataFrom:
+  - extract: {key: velero-ui-vui-secret}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: velero-watchdog-config
+  namespace: velero-ui
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  target: {name: velero-watchdog-config, creationPolicy: Merge}
+  dataFrom:
+  - extract: {key: velero-ui-velero-watchdog-config}

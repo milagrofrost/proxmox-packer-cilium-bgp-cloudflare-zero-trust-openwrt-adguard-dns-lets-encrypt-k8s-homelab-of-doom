@@ -43,6 +43,10 @@ Two things sit **outside this repo**, in Cloudflare, and both are needed:
 If deliveries in GitHub's Recent Deliveries start failing with a 403 and that page, check this rule's list
 against `https://api.github.com/meta` (the `hooks` entry).
 
+The secret is kept in Google Secret Manager (`argocd-argocd-secret`, see
+[external-secrets](external-secrets/README.md)), which fills it in. To set up a new one, do this and save
+the value there too, or it is overwritten within an hour:
+
 1. Make a secret and keep it out of git:
 
        SECRET=$(openssl rand -hex 20)
@@ -61,7 +65,9 @@ Single sign-on (`dex`) is switched off to save memory.
 
 Argo CD's notifications controller calls a Home Assistant webhook, and Home Assistant sends the message on to
 Telegram. You get a message when an app is **upgraded and healthy**, **not healthy**, **fails to sync**, or has a
-change **waiting for a manual Sync** (`homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`). The rules are in
+change **waiting for a manual Sync** (`homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`). The values in
+`argocd-notifications-secret` come from Google Secret Manager (`argocd-argocd-notifications-secret`), so change them
+there. The commands below are for making them the first time. The rules are in
 [install/notifications-cm.yaml](install/notifications-cm.yaml). Two things sit **outside this repo**:
 
 1. **The Home Assistant automation.** Copy [notifications-homeass-automation.yaml](notifications-homeass-automation.yaml)

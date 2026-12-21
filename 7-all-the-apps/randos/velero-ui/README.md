@@ -22,3 +22,10 @@ helm install -f values-override.yaml vui seriohub-velero/vui -n velero-ui
 ```powershell
 kubectl apply -f frontend.yaml
 ```
+
+## Secrets
+
+Once installed, `vui-secret` and `velero-watchdog-config` are filled from Google Secret Manager (see
+[external-secrets](../../../argocd/external-secrets/README.md)). That includes the admin password, so don't
+leave the chart's default: change it there and restart `vui-api`. A change made in the web page is lost at
+the next restart.
