@@ -95,7 +95,7 @@ to what it was before the change, and adds a rule to `renovate.json` so Renovate
 The pull request is labelled `auto-revert` and assigned to you. If the repository allows auto-merge it merges itself
 once Validate passes; otherwise it waits for you. Merging deploys the old version.
 
-It will **not** revert `homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`, `mosquito`, `icloudpd` or `minecraft-hub`
+It will **not** revert `homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`, `mosquito`, `icloudpd`, `minecraft-hub` or `open-webui`
 (the `STATEFUL` list in [auto_revert.py](../.github/auto-revert/auto_revert.py)): a new version of those may have changed
 their data, which putting the image back won't undo. You still get the Telegram notice, then use [RESTORE.md](../RESTORE.md).
 It also refuses when the last change to the app is over 6 hours old, was itself a revert, or has been changed again since,

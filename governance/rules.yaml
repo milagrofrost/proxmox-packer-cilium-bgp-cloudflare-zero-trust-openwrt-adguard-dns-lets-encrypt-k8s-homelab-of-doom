@@ -19,6 +19,7 @@ stateful_apps:
 - mosquito
 - mybibliotheca
 - mybibliotheca-db
+- open-webui
 
 # Stop and ask when any of these is true, whatever level a rule gives.
 escalate_when:

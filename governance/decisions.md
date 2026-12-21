@@ -19,6 +19,15 @@ Entry format:
 
 ---
 
+### D14: Open WebUI counts as an app that keeps data (2026-12-21)
+- Rule: upgrade-check-held, change-the-rules
+- Decided by: owner (approved the upgrade, then asked for this change)
+- What: Merged the held upgrade from v0.3.32 to v0.14.3 after a backup to the NFS server. It converted the
+  database. Added `open-webui` to `stateful_apps` and `STATEFUL`, and moved it from Renovate tier 2 to tier 3.
+- Why: Its database changes between versions, so putting the old image back does not undo an upgrade, and a
+  patch should not merge itself.
+- Rule written: yes, the stateful list.
+
 ### D13: Two held upgrades let through with the label (2026-12-17)
 - Rule: upgrade-check-held
 - Decided by: owner (after the agent read the release notes and checked what each app holds)
