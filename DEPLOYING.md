@@ -15,8 +15,8 @@ straight after; the nightly check below notices when you forget.
 | Daily report | Proxmox host | [homelab-report](homelab-report) | Ansible playbook in [proxmox-host](proxmox-host) | Semaphore: nightly dry run |
 | Backup check, config backup | Proxmox host | [proxmox-host](proxmox-host) | Ansible playbook | same |
 | Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
-| Weekly image clean-up | The 3 Kubernetes nodes | [k8s-nodes](k8s-nodes) | Ansible playbook | not yet: needs a Semaphore template |
-| Database copies | Control plane (k8s-m1) | [k8s-m1](k8s-m1) | By hand, no playbook yet | the daily backup check reads its status file |
+| Weekly image clean-up | The 3 Kubernetes nodes | [k8s-nodes](k8s-nodes) | Ansible playbook | Semaphore: nightly dry run |
+| Database copies | Control plane (k8s-m1) | [k8s-m1](k8s-m1) | Ansible playbook | the daily backup check reads its status file; no nightly dry run yet |
 | Semaphore itself | Raspberry Pi | [semaphore](semaphore) | `install.sh`, once | its backup is checked daily |
 
 ## By hand, or with Semaphore
@@ -44,7 +44,7 @@ press Run.
 A dry run shows what would change and changes nothing. Add `-e fail_on_drift=true` and it also
 **fails** when a host differs from the repo, so something can alert on it. Schedule that nightly in
 Semaphore (arguments `--check --diff --extra-vars=fail_on_drift=true`) and a script someone edited on
-a server shows up the next morning. The Pi and Proxmox playbooks also flag scripts, cron jobs and
+a server shows up the next morning. The Pi, Proxmox and node playbooks also flag scripts, cron jobs and
 service units that nothing in the repo installs, so a file dropped on a host by hand is caught too
 (see [ansible/](ansible/README.md)).
 

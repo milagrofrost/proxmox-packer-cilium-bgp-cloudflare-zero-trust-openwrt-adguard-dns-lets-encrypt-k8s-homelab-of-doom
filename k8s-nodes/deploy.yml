@@ -7,13 +7,25 @@
 # To be told when a node drifts from the repo, schedule a dry run with
 #   --check --diff -e fail_on_drift=true
 #
-# The stray-file check (../ansible/unmanaged-files.yml) is not included yet: k8s-m1 has hand-made
-# scripts that have no playbook (see ../k8s-m1), so it would fail there. Add it once they do.
+# The same dry run also looks for scripts, cron jobs and service units on the nodes that nothing in
+# this repo installs (see ../ansible/README.md). known_files below is the list of what belongs there.
 - name: Deploy the image clean-up to the Kubernetes nodes
   hosts: all
   become: true
   vars:
     fail_on_drift: false
+    # Every file that belongs in the places the stray-file check looks, on any of the three nodes.
+    # Add a file here when you add it to a node playbook, or with a reason if it is there on purpose.
+    known_files:
+      # Installed by this playbook
+      - /usr/local/sbin/image-prune.sh
+      - /etc/cron.d/image-prune
+      # Not installed by this playbook, and why
+      - /usr/local/sbin/app-db-dumps.sh      # k8s-m1 only, installed by ../k8s-m1/deploy.yml
+      - /etc/cron.d/app-db-dumps             # k8s-m1 only, installed by ../k8s-m1/deploy.yml
+      - /usr/local/bin/cilium                # k8s-m1 only: Cilium's CLI, see ../3-k8s-setup/1-initial-setup.md
+    # snap writes a mount unit for each revision it installs, so the names change at every refresh.
+    unmanaged_ignore: ["snap-*.mount"]
   tasks:
     - name: Install the image clean-up script
       ansible.builtin.copy:
@@ -38,3 +50,6 @@
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
       vars:
         drift_results: "{{ [drift_script, drift_cron] }}"
+
+    - name: Look for files on the node that this repo doesn't install
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"

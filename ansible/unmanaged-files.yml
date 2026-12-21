@@ -3,6 +3,8 @@
 # A host playbook includes this as its last step and sets `known_files`, the full list of paths that
 # belong in the places below. A path is known if the playbook installs it, or if it is listed under
 # "not installed by this playbook" with a reason. Files that an OS package owns are ignored.
+# A playbook may also set `unmanaged_ignore`, a list of file name patterns, for files the system
+# generates under names that keep changing.
 # Anything else is reported, and in a drift check (--check -e fail_on_drift=true) it fails the run,
 # so Semaphore can alert on it.
 #
@@ -23,7 +25,7 @@
     file_type: file
     recurse: true
     hidden: true
-    excludes: ["*.pyc"]
+    excludes: "{{ ['*.pyc'] + (unmanaged_ignore | default([])) }}"
   register: unmanaged_found
 
 - name: Look for scripts left in root's home
