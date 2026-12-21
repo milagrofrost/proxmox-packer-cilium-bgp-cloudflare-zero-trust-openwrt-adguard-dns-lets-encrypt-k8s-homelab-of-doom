@@ -20,7 +20,10 @@ if (-not (gcloud iam service-accounts list --project $Project --filter "email=$a
 gcloud projects add-iam-policy-binding $Project --member "serviceAccount:$account" `
     --role roles/secretmanager.secretAccessor --condition None --format none
 
-kubectl create namespace $namespace --dry-run=client -o yaml | kubectl apply -f -
+# The store's namespace, and those that cluster.yaml puts Secrets in, so a rebuild can't stall on one.
+foreach ($name in $namespace, 'velero', 'cert-manager', 'cloudflare-operator-system') {
+    if (-not (kubectl get namespace $name --ignore-not-found -o name)) { kubectl create namespace $name }
+}
 
 if (kubectl -n $namespace get secret $secret --ignore-not-found -o name) {
     Write-Host "$namespace/$secret already exists; no new key made."
