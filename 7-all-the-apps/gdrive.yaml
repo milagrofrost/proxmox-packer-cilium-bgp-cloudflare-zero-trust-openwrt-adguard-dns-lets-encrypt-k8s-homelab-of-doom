@@ -13,13 +13,13 @@
 #     file .usbbackup-ok, and add to /etc/exports (then sudo exportfs -ra):
 #     /usbdrive/gdrive 10.10.101.0/24(rw,sync,no_subtree_check,mountpoint=/usbdrive)
 #
-# Secrets, created by hand after the apply and never committed:
+# Secrets, never committed. Both come from Google Secret Manager (gdrive-rclone-config and telegram,
+# see argocd/external-secrets). To make them from scratch:
 #   - a Google OAuth client of your own (Drive API on, consent screen published to
 #     Production, type Desktop app), then "rclone config": remote gdrive, type drive,
 #     scope drive.readonly. "rclone config file" prints where rclone.conf is.
-#       kubectl -n gdrive create secret generic rclone-config --from-file=rclone.conf=<path>
-#   - a file telegram.env with lines token=... and chat_id=...
-#       kubectl -n gdrive create secret generic telegram --from-env-file=telegram.env
+#       save it there as {"rclone.conf": "<the file>"}
+#   - telegram is shared with Gatus: {"token": "...", "chat_id": "..."}. After a change:
 #       kubectl -n gdrive rollout restart deploy/checker
 #
 # Folders outside My Drive, such as the computer backups under "Computers" in Drive, are
@@ -40,6 +40,34 @@ kind: Namespace
 metadata:
   name: gdrive
   labels: {app: gdrive}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: gdrive}
+  name: rclone-config
+  namespace: gdrive
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: rclone-config, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: gdrive-rclone-config}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: gdrive}
+  name: telegram
+  namespace: gdrive
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: telegram, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: telegram}
 ---
 apiVersion: v1
 data:

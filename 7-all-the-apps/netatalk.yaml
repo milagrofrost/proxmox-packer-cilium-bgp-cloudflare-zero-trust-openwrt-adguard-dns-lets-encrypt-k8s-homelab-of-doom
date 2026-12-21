@@ -5,15 +5,29 @@
 #   - the node's own address, 10.10.101.252 (k8s-w1), for Macs on the home network. AppleTalk only
 #     works there, which is why the pod uses the host network and stays on that node.
 #
-# The login is not in this repo. Create it once, after the namespace exists; the pod waits for it.
+# The login is not in this repo. The "netatalk-login" Secret comes from Google Secret Manager: netatalk-netatalk-login
+# (see argocd/external-secrets).
 # Classic Mac OS can't use more than 8 characters.
-#   kubectl -n netatalk create secret generic netatalk-login --from-literal=password=...
 apiVersion: v1
 kind: Namespace
 metadata:
   labels:
     app: netatalk
   name: netatalk
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: netatalk}
+  name: netatalk-login
+  namespace: netatalk
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: netatalk-login, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: netatalk-netatalk-login}
 ---
 apiVersion: v1
 kind: Service

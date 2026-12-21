@@ -5,6 +5,20 @@ metadata:
     app: speed
   name: speed
 ---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: speed}
+  name: app-key
+  namespace: speed
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: app-key, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: speed-app-key}
+---
 
 
 apiVersion: v1
@@ -100,8 +114,8 @@ spec:
       - image: docker.io/linuxserver/speedtest-tracker:v1.15.3-ls187@sha256:a62b3c8c14a34be43512085dae5a40b1193bdaa92ed7e73486c22a557802bf7c
         name: container
         env:
-        # Created by hand, never committed (the old key was public in git history and is retired):
-        #   kubectl -n speed create secret generic app-key --from-literal=APP_KEY="base64:$(openssl rand -base64 32)"
+        # Never committed (the old key was public in git history and is retired). The "app-key" Secret
+        # comes from Google Secret Manager: speed-app-key.
         - name: APP_KEY
           valueFrom:
             secretKeyRef:

@@ -7,6 +7,34 @@ metadata:
     catalog.frostbit.in/purpose: "Dashboards. Reads the speed test history from InfluxDB."
   name: grafana
 ---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: grafana}
+  name: grafana-admin
+  namespace: grafana
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: grafana-admin, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: grafana-grafana-admin}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: grafana}
+  name: grafana-influx
+  namespace: grafana
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: grafana-influx, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: grafana-grafana-influx}
+---
 
 
 apiVersion: v1
@@ -100,7 +128,7 @@ data:
         organization: homelab
         defaultBucket: speedtest
       secureJsonData:
-        # Read from the "grafana-influx" secret (created by hand), never committed.
+        # Read from the "grafana-influx" secret (comes from Google Secret Manager), never committed.
         token: $INFLUX_TOKEN
 ---
 

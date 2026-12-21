@@ -21,9 +21,9 @@
 #   topic        also publish a JSON summary to this MQTT topic (Mosquitto). Off unless set.
 #   include_body add the text to the MQTT message.
 #
-# Secret, created by hand after the apply and never committed. Use an app password (Google Account,
-# Security, 2-Step Verification, App passwords), not the account password:
-#   kubectl -n mailwatch create secret generic imap "--from-literal=user=<address>" "--from-literal=password=<app password without spaces>"
+# The "imap" Secret (user and password) comes from Google Secret Manager: mailwatch-imap (see argocd/external-secrets).
+# Use an app password (Google Account, Security, 2-Step Verification, App passwords), not the account
+# password. After it changes:
 #   kubectl -n mailwatch rollout restart deploy/mailwatch
 # If the MQTT broker ever gets a login, add a secret "mqtt" with keys user and password.
 #
@@ -37,6 +37,20 @@ metadata:
   labels: {app: mailwatch}
   annotations:
     catalog.frostbit.in/purpose: Watches a mailbox, read-only, and turns matching emails into expiring Secrets or MQTT messages
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: mailwatch}
+  name: imap
+  namespace: mailwatch
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: imap, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: mailwatch-imap}
 ---
 apiVersion: v1
 kind: ConfigMap

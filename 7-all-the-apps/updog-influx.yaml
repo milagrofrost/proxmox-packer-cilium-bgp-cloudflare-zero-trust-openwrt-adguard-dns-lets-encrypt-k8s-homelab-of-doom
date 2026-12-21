@@ -5,9 +5,9 @@
 # One point per outage, written at the outage's start time with no tags, so a later run overwrites
 # the same point when an open outage ends or its cause changes. Nothing is ever duplicated.
 #
-# Needs one secret, created by hand and never committed. It is a write-only token for the speedtest bucket:
+# The "influx-write" Secret comes from Google Secret Manager: updog-influx-influx-write (see argocd/external-secrets). It is a
+# write-only token for the speedtest bucket. To make a new one, then save it there as {"token": "..."}:
 #   TOKEN=$(kubectl -n influxdb exec deploy/deploy -- sh -c 'influx auth create --org homelab --description updog-influx --write-bucket "$(influx bucket list --org homelab --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --name speedtest --hide-headers | cut -f1)" --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --json' | python -c 'import sys,json;print(json.load(sys.stdin)["token"])')
-#   kubectl -n updog-influx create secret generic influx-write --from-literal=token="$TOKEN"
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -16,6 +16,20 @@ metadata:
   annotations:
     catalog.frostbit.in/purpose: "Copies Updog's outage list from the router into InfluxDB for the Grafana dashboard."
   name: updog-influx
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: updog-influx}
+  name: influx-write
+  namespace: updog-influx
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: influx-write, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: updog-influx-influx-write}
 ---
 
 

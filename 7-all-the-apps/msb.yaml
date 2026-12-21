@@ -12,9 +12,8 @@
 #    It runs hourly from 10:00 to 17:00 on weekdays (school time).
 #    Run it now:   kubectl -n msb create job --from=cronjob/msb-sync msb-sync-now
 #    Its log:      kubectl -n msb logs job/msb-sync-now
-#    The login is the Secret myschoolbucks-login (keys username and password), created by hand and
-#    never committed:
-#      kubectl -n msb create secret generic myschoolbucks-login "--from-literal=username=<user>" "--from-literal=password=<password>"
+#    The login is the Secret myschoolbucks-login (keys username and password). It
+#    comes from Google Secret Manager: msb-myschoolbucks-login (never committed).
 #    The page layout was read from a browser capture, so a site redesign shows up as a sync problem.
 #
 #    MQTT topics:
@@ -57,6 +56,20 @@ metadata:
   labels: {app: msb}
   annotations:
     catalog.frostbit.in/purpose: MySchoolBucks helpers. Holds the current one-time sign-in code and publishes meal balances to MQTT
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: msb}
+  name: myschoolbucks-login
+  namespace: msb
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: myschoolbucks-login, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: msb-myschoolbucks-login}
 ---
 # What mailwatch may do here: nothing but its own Secret. (Creating cannot be limited by name;
 # reading, replacing and deleting can, and are.)

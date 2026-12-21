@@ -5,6 +5,20 @@ metadata:
     app: smb
   name: smb
 ---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: smb}
+  name: smb-users
+  namespace: smb
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: smb-users, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: smb-smb-users}
+---
 
 
 apiVersion: v1
@@ -171,8 +185,8 @@ spec:
           name: persist
           readOnly: false
         - {name: conf, mountPath: /etc/samba/smb.conf, subPath: smb.conf}
-        # The login (user:uid:group:gid:password) lives in the smb-users Secret, created by hand and never
-        # committed. It is not optional on purpose: without it the pod waits instead of starting with a
+        # The login (user:uid:group:gid:password) lives in the smb-users Secret, which comes from Google Secret Manager
+        # (smb-smb-users). It is not optional on purpose: without it the pod waits instead of starting with a
         # default login.
         - {name: users, mountPath: /etc/samba/users.conf, subPath: users.conf}
       volumes:

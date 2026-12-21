@@ -30,8 +30,7 @@
 # Create the district id by hand too (never committed; a ConfigMap is enough, it is not a credential):
 #   kubectl -n bus create configmap bus-config "--from-literal=TENANT_ID=<district id>"
 # Without it the run stops at once and bus/status says so.
-# Create the login by hand (never committed), same as myschoolbucks-login:
-#   kubectl -n bus create secret generic myridek12-login "--from-literal=username=<email>" "--from-literal=password=<password>"
+# The login, the "myridek12-login" Secret, comes from Google Secret Manager: bus-myridek12-login (never committed).
 # Run it now (any time; it listens for 40 minutes, stop it early with: kubectl -n bus delete job bus-sync-now):
 #   kubectl -n bus create job --from=cronjob/bus-sync bus-sync-now
 # Its log:  kubectl -n bus logs -f job/bus-sync-now
@@ -51,6 +50,20 @@ metadata:
   labels: {app: bus}
   annotations:
     catalog.frostbit.in/purpose: Listens to the My Ride K-12 live bus feed and publishes the morning bus to MQTT
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: bus}
+  name: myridek12-login
+  namespace: bus
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: myridek12-login, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: bus-myridek12-login}
 ---
 apiVersion: v1
 kind: ConfigMap
