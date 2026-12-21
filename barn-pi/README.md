@@ -19,6 +19,7 @@ ansible-playbook -i localhost, -c local barn-pi/deploy.yml
 | `unattended-upgrades` | Debian security updates daily, rebooting at 04:00 if needed |
 | [`barn-watch.sh`](barn-watch.sh) | Offline 15 minutes: restarts Tailscale. 2 hours: restarts networking. 12 hours: reboots |
 | Hardware watchdog | Resets the board if it hangs |
+| [`camera-snapshots.sh`](camera-snapshots.sh) | Saves a picture from each camera every minute |
 
 See what the watcher did with `journalctl -t barn-watch`.
 
@@ -33,5 +34,9 @@ See what the watcher did with `journalctl -t barn-watch`.
 - **Address.** The static address is in the NetworkManager profile `Wired connection 1`, gateway
   `192.168.0.1`. To work on the Pi on another network, add a second address there and remove it before
   taking the Pi back.
-- **Not in the repo yet.** The camera snapshot jobs are in the `frost` crontab, with the camera password in
-  them, so they are only on the Pi.
+- **Camera login.** Make this once on a new Pi, as root, before deploying. It stays out of the repo:
+  ```bash
+  install -m 0600 /dev/null /etc/barn-cameras.env
+  nano /etc/barn-cameras.env    # two lines: CAMERA_USER='...' and CAMERA_PASSWORD='...'
+  ```
+- **A camera that is not answering** is logged: `journalctl -t camera-snapshots`.

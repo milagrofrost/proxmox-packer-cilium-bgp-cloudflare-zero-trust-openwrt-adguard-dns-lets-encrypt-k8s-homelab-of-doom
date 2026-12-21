@@ -1,0 +1,3 @@
+# Installed as /etc/cron.d/camera-snapshots by deploy.yml.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+* * * * * root /usr/local/sbin/camera-snapshots.sh
