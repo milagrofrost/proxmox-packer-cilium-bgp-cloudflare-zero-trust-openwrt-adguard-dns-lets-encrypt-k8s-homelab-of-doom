@@ -33,9 +33,10 @@ published:
 # What may break a rule. Apart from host access, fix these rather than adding more.
 # Each entry is "<file> <what>", as the failure message prints them.
 exceptions:
-  # These need it: discovery and file serving on the home network, and the catalog reading the cluster.
+  # These need it: discovery and file serving on the home network, and two that read the cluster.
   host-access:
   - 7-all-the-apps/catalog.yaml ClusterRoleBinding/catalog-read cluster-wide-role
+  - 7-all-the-apps/flying-k8s.yaml ClusterRoleBinding/flyingk8s-metrics-rolebinding cluster-wide-role
   - 7-all-the-apps/homeass.yaml Deployment/homeass/deploy hostNetwork
   - 7-all-the-apps/lan.yaml Deployment/lan/deploy hostNetwork
   - 7-all-the-apps/netatalk.yaml Deployment/netatalk/deploy NET_ADMIN

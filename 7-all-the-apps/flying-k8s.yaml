@@ -1,0 +1,240 @@
+# Flying K8s: every minute, writes each node's and pod's CPU and memory use to flyingk8s.json and uploads it
+# to the R2 bucket frostbit-flying-k8s. The flying toasters at https://flyingk8s.milagrofrost.com read it.
+# Where it comes from: https://github.com/milagrofrost/Flying-K8s and .../Flight-of-the-Toasters
+#
+# That file is public, with the names of pods and namespaces in it. To leave namespaces out, list them in
+# EXCLUDE_NAMESPACES below, comma separated.
+#
+# Nothing here serves a page, so there is no Gateway or tunnel.
+#
+# Before the first run, create the Secret with an R2 token that can write to that bucket only:
+#   kubectl -n flying-k8s create secret generic aws-credentials --from-literal=AWS_ACCESS_KEY_ID=...
+#     --from-literal=AWS_SECRET_ACCESS_KEY=... --from-literal=R2_ACCOUNT_ID_URL=https://<account>.r2.cloudflarestorage.com
+apiVersion: v1
+kind: Namespace
+metadata:
+  annotations:
+    catalog.frostbit.in/purpose: Uploads cluster metrics to R2 for the flying toasters page
+  name: flying-k8s
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flyingk8s-sa
+  namespace: flying-k8s
+---
+# Cluster-wide, because it reports every namespace. Read only, and pods and nodes only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flyingk8s-metrics-role
+rules:
+- apiGroups: [""]
+  resources: ["pods", "nodes"]
+  verbs: ["list"]
+- apiGroups: ["metrics.k8s.io"]
+  resources: ["pods", "nodes"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flyingk8s-metrics-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: flyingk8s-metrics-role
+subjects:
+- kind: ServiceAccount
+  name: flyingk8s-sa
+  namespace: flying-k8s
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flyingk8s-script
+  namespace: flying-k8s
+data:
+  flyingk8s.sh: |
+    #!/bin/bash
+
+    # Set the timezone in environment variable
+    # timezone=${TIMEZONE:-"UTC"}
+
+    #########################
+    #   It's Nodey time!    #
+    #########################
+
+    echo "Getting the top nodes in the cluster..."
+
+    # Get the raw output of `kubectl top nodes`
+    nodes_raw_output=$(kubectl top nodes)
+
+    # Initialize JSON array for nodes
+    nodes_json_output="[]"
+
+    # Skip the header row and iterate through each line of `kubectl top nodes` output
+    while IFS= read -r line; do
+      if [[ $line != NAME* ]]; then
+        echo $line
+
+        # Parse the node name, CPU usage, and memory usage from each line
+        node_name=$(echo $line | awk '{print $1}')
+        cpu_usage=$(echo $line | awk '{print $3}' | sed 's/%//')   # Remove the '%'
+        memory_usage=$(echo $line | awk '{print $5}' | sed 's/%//')  # Remove the '%'
+
+        # if cpuUsage is "<unknown>", set it to 4040404 and memoryUsage to 1
+        if [[ $cpu_usage == "<unknown>" ]]; then
+          cpu_usage="4040404"
+          memory_usage=".01"
+        else
+          # add a leading zero to the cpu usage if it is less than 10, else just add a decimal point
+          if [[ $cpu_usage -lt 10 ]]; then
+            cpu_usage=".0$cpu_usage"
+          else
+            cpu_usage=".$cpu_usage"
+          fi
+          # add a leading zero to the memory usage if it is less than 10, else just add a decimal point
+          if [[ $memory_usage -lt 10 ]]; then
+            memory_usage=".0$memory_usage"
+          else
+            memory_usage=".$memory_usage"
+          fi
+        fi
+
+        echo "Node: $node_name, CPU: $cpu_usage, Memory: $memory_usage"
+
+        # Append the parsed data into a JSON array using jq
+        nodes_json_output=$(echo "$nodes_json_output" | jq --arg node_name "$node_name" --arg cpu_usage "$cpu_usage" --arg memory_usage "$memory_usage" \
+        '. + [{"name": $node_name, "cpuUsage": $cpu_usage, "memoryUsage": $memory_usage}]')
+      fi
+    done <<< "$nodes_raw_output"
+
+
+    #########################
+    #   It's Poddy time!    #
+    #########################
+
+    echo "Getting the top pods in the cluster..."
+
+    # Get the raw output of `kubectl top pods`
+    pods_raw_output=$(kubectl top pods --all-namespaces)
+
+    # Initialize JSON array for pods
+    pods_json_output="[]"
+
+    # Skip the header row and iterate through each line of `kubectl top pods` output
+    while IFS= read -r line; do
+      if [[ $line != NAMESPACE* ]]; then
+        # Parse the namespace, pod name, CPU usage, and memory usage from each line
+        namespace=$(echo $line | awk '{print $1}')
+        pod_name=$(echo $line | awk '{print $2}')
+        cpu_usage=$(echo $line | awk '{print $3}' | sed 's/m//')   # Remove the 'm'
+        memory_usage=$(echo $line | awk '{print $4}' | sed 's/Mi//')  # Remove the 'Mi' for MiB
+
+        # Append the parsed data into a JSON array using jq
+        pods_json_output=$(echo "$pods_json_output" | jq --arg namespace "$namespace" --arg pod_name "$pod_name" --arg cpu_usage "$cpu_usage" --arg memory_usage "$memory_usage" \
+        '. + [{"namespace": $namespace, "name": $pod_name, "cpuUsage": $cpu_usage, "memoryUsage": $memory_usage}]')
+      fi
+    done <<< "$pods_raw_output"
+
+    # Look for pods that are not running and append custom values (CPU 4040404, Memory 1)
+    not_ready_pods=$(kubectl get pods --all-namespaces -o json | jq '[.items[] | select(.status.phase != "Running") | {namespace: .metadata.namespace, name: .metadata.name, cpuUsage: "4040404", memoryUsage: "1"}]')
+
+    # Ensure both pods_json_output and not_ready_pods are arrays before merging
+    pods_json_output=$(jq -s '.[0] + .[1]' <(echo "$pods_json_output") <(echo "$not_ready_pods"))
+
+
+    # Leave these namespaces out of what gets published. The flying toasters page reads the file without a
+    # sign-in, so hiding them on the page is not enough.
+    pods_json_output=$(echo "$pods_json_output" | jq --arg exclude "${EXCLUDE_NAMESPACES:-}" \
+      '($exclude | split(",")) as $x | map(select(.namespace as $n | $x | index($n) | not))')
+
+    ######################
+    #   It's timey time! #
+    ######################
+
+    # Get the current timestamp with time zone suffix
+    timestamp=$(TZ=$timezone date +"%Y-%m-%dT%H:%M:%S%z")
+
+    # Output the final JSON to file
+    echo "{\"timestamp\":\"$timestamp\",\"nodes\":$nodes_json_output,\"pods\":$pods_json_output}" > /data/flyingk8s.json
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flyingk8s-deployment
+  namespace: flying-k8s
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flyingk8s
+  template:
+    metadata:
+      labels:
+        app: flyingk8s
+    spec:
+      serviceAccountName: flyingk8s-sa
+      containers:
+      - name: metrics-collector
+        image: docker.io/alpine/k8s:1.36.6@sha256:e2d95501b5718673ba67693154fabe6c618dbe1211a32947d6d5cf16285e019b
+        command: ["/bin/bash", "-c", "while true; do bash /scripts/flyingk8s.sh; sleep 60; done"]
+        env:
+        - name: timezone
+          value: US/Eastern
+        - name: EXCLUDE_NAMESPACES
+          value: argocd
+        - name: HOME
+          value: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65534
+          allowPrivilegeEscalation: false
+        volumeMounts:
+        - name: script-volume
+          mountPath: /scripts
+        - name: shared-data
+          mountPath: /data
+      - name: aws-uploader
+        image: docker.io/amazon/aws-cli:2.11.9@sha256:29f33f58ed98235d6eeaf12754cd272157e90bd9f920f7325fbe0e35e5b7f3bc
+        command: ["/bin/sh", "-c", "while true; do aws s3api put-object --bucket $BUCKET_NAME --key flyingk8s.json --body /data/flyingk8s.json --endpoint-url $R2_ACCOUNT_ID_URL; sleep 60; done"]
+        env:
+        - name: BUCKET_NAME
+          value: frostbit-flying-k8s
+        - name: R2_ACCOUNT_ID_URL
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials
+              key: R2_ACCOUNT_ID_URL
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials
+              key: AWS_SECRET_ACCESS_KEY
+        resources:
+          requests:
+            cpu: 10m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - name: shared-data
+          mountPath: /data
+      volumes:
+      - name: script-volume
+        configMap:
+          name: flyingk8s-script
+      - name: shared-data
+        emptyDir: {}
