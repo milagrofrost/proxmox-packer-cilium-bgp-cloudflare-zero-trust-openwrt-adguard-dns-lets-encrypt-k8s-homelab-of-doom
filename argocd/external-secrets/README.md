@@ -34,4 +34,7 @@ Check it with `kubectl get clustersecretstore google`, which should say `Valid`.
 - The Cloudflare tunnel's credentials stay with cloudflare-operator, which creates them.
 - The only Secret made by hand is `external-secrets/gcpsm-credentials`, a read-only key. Losing it
   costs nothing: delete it and run the script again for a new one.
+- Argo CD's webhook secret and notification values, and velero-ui's two Secrets, are merged into
+  Secrets their installers make. velero-ui reads its admin password at start, so restart `vui-api`
+  after changing it.
 - Secrets not moved yet are still made by hand.
