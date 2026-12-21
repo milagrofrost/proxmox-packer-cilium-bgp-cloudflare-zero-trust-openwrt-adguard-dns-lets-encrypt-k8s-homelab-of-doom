@@ -40,7 +40,7 @@ This will create a cert-manager issuer that uses cloudflare for domain validatio
   kubectl create secret generic cloudflare-api-token-secret --from-literal=api-token='xxxxxx' --namespace cert-manager
   ```
 
-- In this cluster the token isn't created by hand: [cluster.yaml](../argocd/external-secrets/cluster.yaml) reads it from Google Secret Manager into `cert-manager` and `default`.
+- In this cluster the token isn't created by hand: [cluster.yaml](../argocd/external-secrets/cluster.yaml) reads it from Google Secret Manager into `cert-manager`.
 
 - create issuer resource
 ```yaml
@@ -70,30 +70,3 @@ I wanted to add a few things that I learned after setting up the cert-manager.
 
 - I wanted to deploy each app in a separate namespace.  I had to change the issuer to a ClusterIssuer so that it could issue certs across all namespaces.
 - A ClusterIssuer reads its token from the `cert-manager` namespace only, so apps don't need a copy to get certificates.
-
-## A copy of the token for `ddns`
-
-`ddns` calls Cloudflare itself, so it needs the token in its own namespace. It uses [reflector](https://github.com/emberstack/kubernetes-reflector) to copy it there from the `default` namespace.
-
-```sh
-helm repo add emberstack https://emberstack.github.io/helm-charts
-helm repo update
-helm upgrade --install reflector emberstack/reflector
-```
-
-- Put the token in `default` too, and allow `ddns` to copy it. Without these two annotations nothing is copied, and `ddns` runs with the placeholder.
-```yaml
-apiVersion: v1
-data:
-  api-token: Z......no...peeeking....==
-kind: Secret
-metadata:
-  annotations:
-    reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "ddns"
-  name: cloudflare-api-token-secret
-  namespace: default
-type: Opaque
-```
-- [ddns.yaml](../7-all-the-apps/ddns.yaml) declares the copy with a placeholder value (`hello`) and a `reflects` annotation, and reflector fills in the real one.
-- Check that it worked: `kubectl logs -n ddns deploy/deploy` should not say `Invalid request headers`. The pod reads the token when it starts, so restart it after the copy changes.

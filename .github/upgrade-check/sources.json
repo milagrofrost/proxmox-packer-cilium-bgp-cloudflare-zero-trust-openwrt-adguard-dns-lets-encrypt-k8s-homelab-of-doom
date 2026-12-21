@@ -16,7 +16,6 @@
   "itzg/minecraft-server": {"repo": "itzg/docker-minecraft-server", "calver": true},
   "homeassistant/home-assistant": {"repo": "home-assistant/core", "calver": true},
   "frooodle/s-pdf": {"repo": "Stirling-Tools/Stirling-PDF"},
-  "favonia/cloudflare-ddns": {"repo": "favonia/cloudflare-ddns"},
   "esphome/esphome": {"repo": "esphome/esphome", "calver": true},
   "dgtlmoon/changedetection.io": {"repo": "dgtlmoon/changedetection.io"},
   "aceberg/watchyourlan": {"repo": "aceberg/WatchYourLAN"},

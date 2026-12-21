@@ -69,7 +69,7 @@ Rules for the change:
 
 - Smallest possible diff, in the app's own file. Do not rename it, reformat it or "tidy" it.
 - Do not change anything else in the upgrade: not the tag, not the digest, not other apps.
-- Keep placeholders as placeholders (`cloudflare-api-token-secret` stays the placeholder).
+- Keep placeholders as placeholders (a `Secret` value in the repo stays as it is).
 - No new files.
 
 ## Before you open the pull request

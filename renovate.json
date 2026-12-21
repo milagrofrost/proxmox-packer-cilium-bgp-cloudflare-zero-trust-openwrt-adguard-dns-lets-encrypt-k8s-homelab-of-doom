@@ -82,7 +82,6 @@
         "docker.io/frooodle/s-pdf",
         "docker.io/linuxserver/code-server",
         "docker.io/linuxserver/speedtest-tracker",
-        "docker.io/favonia/cloudflare-ddns",
         "docker.io/aceberg/watchyourlan",
         "ghcr.io/twin/gatus",
         "docker.io/jlesage/qdirstat",

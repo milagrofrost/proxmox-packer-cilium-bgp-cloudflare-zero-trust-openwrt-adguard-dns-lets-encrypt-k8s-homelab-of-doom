@@ -51,22 +51,6 @@ spec:
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: cloudflare-api-token-secret
-  namespace: default
-  annotations:
-    argocd.argoproj.io/sync-wave: "2"
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
-spec:
-  refreshInterval: 1h
-  secretStoreRef: {kind: ClusterSecretStore, name: google}
-  # Orphan: removing this leaves the Secret in place.
-  target: {name: cloudflare-api-token-secret, creationPolicy: Orphan}
-  dataFrom:
-  - extract: {key: default-cloudflare-api-token-secret}
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
   name: cloudflare-secrets
   namespace: cloudflare-operator-system
   annotations:
@@ -80,7 +64,7 @@ spec:
   dataFrom:
   - extract: {key: cloudflare-operator-system-cloudflare-secrets}
 ---
-# The same token again: certificates are issued with this copy.
+# The Cloudflare API token: certificates are issued with it.
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
