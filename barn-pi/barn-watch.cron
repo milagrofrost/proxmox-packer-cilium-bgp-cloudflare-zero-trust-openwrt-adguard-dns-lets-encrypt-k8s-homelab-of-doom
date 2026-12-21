@@ -1,0 +1,3 @@
+# Installed as /etc/cron.d/barn-watch by deploy.yml.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/5 * * * * root /usr/local/sbin/barn-watch.sh

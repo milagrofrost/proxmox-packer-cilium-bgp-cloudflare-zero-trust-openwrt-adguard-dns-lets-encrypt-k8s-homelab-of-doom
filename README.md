@@ -107,6 +107,7 @@ Steps 2 and 4 use Terraform, and later you will put scripts on your hosts. Do it
 - [How updates work](UPDATES.md): Renovate opens a pull request, you merge, Argo CD applies it.
 - [Daily report](homelab-report/README.md), [Proxmox host jobs](proxmox-host/README.md) and
   [Pi backups](pi/README.md): the scripts that watch the lab and back it up.
+- [Barn Pi](barn-pi/README.md): the Tailscale subnet router at the barn, and what keeps it online.
 
 ## 👤 Who am I?
 
