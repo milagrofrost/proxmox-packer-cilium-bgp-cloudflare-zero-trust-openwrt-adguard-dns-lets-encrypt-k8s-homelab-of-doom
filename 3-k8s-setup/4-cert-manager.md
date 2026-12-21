@@ -40,6 +40,8 @@ This will create a cert-manager issuer that uses cloudflare for domain validatio
   kubectl create secret generic cloudflare-api-token-secret --from-literal=api-token='xxxxxx' --namespace cert-manager
   ```
 
+- In this cluster the token isn't created by hand: [cluster.yaml](../argocd/external-secrets/cluster.yaml) reads it from Google Secret Manager into `cert-manager` and `default`.
+
 - create issuer resource
 ```yaml
 apiVersion: cert-manager.io/v1
