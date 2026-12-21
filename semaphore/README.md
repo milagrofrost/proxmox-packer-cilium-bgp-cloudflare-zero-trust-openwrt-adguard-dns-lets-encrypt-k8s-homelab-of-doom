@@ -85,6 +85,12 @@ machine), installed as `/etc/cron.d/semaphore-backup`. The [Pi playbook](../pi/d
   `etc-semaphore/` to `/etc/semaphore/` and `tfstate/` to `/var/lib/semaphore/tfstate/` (keep the
   owners and modes), then start it again.
 
+**Offsite copy.** When `/etc/semaphore-offsite.conf` exists, [`offsite.sh`](offsite.sh) encrypts each
+backup with `age` and pushes it to a private git repo. The Pi holds only the public key, so keep the
+private key somewhere else. Set up by hand, once: the private repo, a deploy key with write access to
+it, a `known_hosts` file with the git server's published host key, and the settings file (its format
+is at the top of the script). A failed upload makes the run `FAIL`.
+
 ### A record of its settings
 
 Templates, schedules and variable groups live in Semaphore's database, so a change made in the UI
