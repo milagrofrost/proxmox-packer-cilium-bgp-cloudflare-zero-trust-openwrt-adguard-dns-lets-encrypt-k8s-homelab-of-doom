@@ -12,3 +12,5 @@ This is a guide to setting up a k8s cluster with some of the tools that I've use
   - Setting up the cert-manager to issue certs across all namespaces.
 - [5. AdGuard DNS](5-adguard-dns.md) 
     - Setting up AdGuard DNS for automatic DNS record creation on AdGuard Home DNS service for internal DNS resolution.
+- [6. Flow recording](6-flow-recording.md)
+  - Recording which pods talk to what, before writing network policies.
