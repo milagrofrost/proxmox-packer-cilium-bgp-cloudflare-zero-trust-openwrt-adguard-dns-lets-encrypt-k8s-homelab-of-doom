@@ -1,45 +1,45 @@
-# The web page for new-app/: paste an image or a GitHub repository, check the guesses, get a pull request.
+# The web page for hatch/: paste an image or a GitHub repository, check the guesses, get a pull request.
 #
-# The code is not in this file. When the pod starts, it takes new-app/ from the main branch and installs PyYAML,
-# so after changing the code:   kubectl -n new-app rollout restart deploy/deploy
+# The code is not in this file. When the pod starts, it takes hatch/ from the main branch and installs PyYAML,
+# so after changing the code:   kubectl -n hatch rollout restart deploy/deploy
 # The template and lists are read from main at every preview, so those need no restart.
 #
 # It has no access to the cluster. It can only preview until there is a Secret "github" with a key "token"
-# here (see new-app/README.md). With one, anyone who can open the page can open a pull request; nothing
+# here (see hatch/README.md). With one, anyone who can open the page can open a pull request; nothing
 # deploys until it is merged.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: new-app
-  labels: {app: new-app}
+  name: hatch
+  labels: {app: hatch}
   annotations:
-    catalog.frostbit.in/purpose: "New app: a web page that turns a container image into a pull request"
+    catalog.frostbit.in/purpose: "Hatch: a web page that turns a container image into a pull request"
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: service
-  namespace: new-app
-  labels: {app: new-app, service-type: internal}
+  namespace: hatch
+  labels: {app: hatch, service-type: internal}
 spec:
   type: LoadBalancer
   ports:
-  - {name: new-app, port: 8080, targetPort: 8080}
-  selector: {app: new-app}
+  - {name: hatch, port: 8080, targetPort: 8080}
+  selector: {app: hatch}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: deploy
-  namespace: new-app
-  labels: {app: new-app}
+  namespace: hatch
+  labels: {app: hatch}
 spec:
   replicas: 1
   selector:
-    matchLabels: {app: new-app}
+    matchLabels: {app: hatch}
   template:
     metadata:
-      labels: {app: new-app}
+      labels: {app: hatch}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -63,7 +63,7 @@ spec:
           with tarfile.open(fileobj=data, mode="r:gz") as tar:
               for member in tar.getmembers():
                   path = member.name.partition("/")[2]
-                  if member.isfile() and path.startswith("new-app/") and path.count("/") == 1:
+                  if member.isfile() and path.startswith("hatch/") and path.count("/") == 1:
                       member.name = path.partition("/")[2]
                       tar.extract(member, "/app/code", filter="data")
           PY
@@ -114,14 +114,14 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: cloudflare-issuer
   labels:
-    app: new-app
+    app: hatch
   name: gateway
-  namespace: new-app
+  namespace: hatch
 spec:
   gatewayClassName: cilium
   infrastructure:
     annotations:
-      external-dns.alpha.kubernetes.io/hostname: new-app.frostbit.in
+      external-dns.alpha.kubernetes.io/hostname: hatch.frostbit.in
   listeners:
   - allowedRoutes:
       namespaces:
@@ -129,14 +129,14 @@ spec:
     name: http
     port: 80
     protocol: HTTP
-  - hostname: new-app.frostbit.in
+  - hostname: hatch.frostbit.in
     name: https
     port: 443
     protocol: HTTPS
     tls:
       certificateRefs:
       - kind: Secret
-        name: secret-tls-new-app
+        name: secret-tls-hatch
 ---
 
 
@@ -144,13 +144,13 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
   labels:
-    app: new-app
+    app: hatch
   name: route
-  namespace: new-app
+  namespace: hatch
 spec:
   parentRefs:
   - name: gateway
-    namespace: new-app
+    namespace: hatch
   rules:
   - backendRefs:
     - name: service
@@ -163,14 +163,14 @@ apiVersion: networking.cfargotunnel.com/v1alpha1
 kind: TunnelBinding
 metadata:
   labels:
-    app: new-app
+    app: hatch
   name: tunnel
-  namespace: new-app
+  namespace: hatch
 subjects:
 - name: gateway
   spec:
-    fqdn: new-app.frostbit.in
-    target: http://cilium-gateway-gateway.new-app.svc.cluster.local:80
+    fqdn: hatch.frostbit.in
+    target: http://cilium-gateway-gateway.hatch.svc.cluster.local:80
 tunnelRef:
   kind: ClusterTunnel
   name: k8s-cluster-tunnel

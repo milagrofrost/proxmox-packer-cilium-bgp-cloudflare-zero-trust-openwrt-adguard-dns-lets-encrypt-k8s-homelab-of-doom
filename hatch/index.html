@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>New app</title>
+<title>Hatch</title>
 <style>
 :root{--bg:#f5f6f8;--card:#fff;--text:#1a1d23;--muted:#667085;--line:#e3e6eb;--accent:#4f46e5;--on:#fff;
   --add:#e7f6ec;--del:#fdecec;--warn:#fff6e0;--bad:#fdecec;--bad-text:#a11a1a}
@@ -43,7 +43,7 @@ pre span{display:block;padding:0 12px;white-space:pre;min-height:1.4em}
 </head>
 <body>
 <main>
-  <h1>New app</h1>
+  <h1>Hatch</h1>
   <p class="sub">Paste an image or a GitHub repository. You get a pull request; nothing deploys until you merge it.</p>
 
   <section>
@@ -102,7 +102,7 @@ async function call(path, body, button) {
   const label = button.textContent;
   button.disabled = true; button.textContent = "Working…";
   try {
-    const reply = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-New-App": "1"}, body: JSON.stringify(body)});
+    const reply = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Hatch": "1"}, body: JSON.stringify(body)});
     const data = await reply.json().catch(() => ({error: "The server's answer could not be read. Reload the page and try again."}));
     if (!reply.ok) throw new Error(data.error);
     return data;

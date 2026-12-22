@@ -1,15 +1,15 @@
-# new-app: add a one-container app without AI
+# Hatch: add a one-container app without AI
 
-**Web page:** https://new-app.frostbit.in ([its app file](../7-all-the-apps/new-app.yaml)). Paste an image, check
+**Web page:** https://hatch.frostbit.in ([its app file](../7-all-the-apps/hatch.yaml)). Paste an image, check
 the guesses, preview, open a pull request.
 
 **Command line:** from the top of the repo (needs Python and PyYAML):
 
 ```powershell
-python new-app/new_app.py vaultwarden/server
+python hatch/hatch.py vaultwarden/server
 ```
 
-A GitHub repository works too, if it has a Compose file at its top: `python new-app/new_app.py https://github.com/owner/repo`.
+A GitHub repository works too, if it has a Compose file at its top: `python hatch/hatch.py https://github.com/owner/repo`.
 
 It asks a few questions, with its best guess in brackets. Enter accepts. Then:
 
@@ -38,11 +38,11 @@ Without a token it only previews. To switch it on, you (not an agent) create a f
 this repository only, with **Contents** and **Pull requests** read and write, and put it in the cluster:
 
 ```powershell
-kubectl -n new-app create secret generic github --from-literal=token=PASTE_IT_HERE
-kubectl -n new-app rollout restart deploy/deploy
+kubectl -n hatch create secret generic github --from-literal=token=PASTE_IT_HERE
+kubectl -n hatch rollout restart deploy/deploy
 ```
 
-That types the token into your shell history. To keep it in Google Secret Manager instead, as `new-app-github`,
+That types the token into your shell history. To keep it in Google Secret Manager instead, as `hatch-github`,
 add an `ExternalSecret` named `github` to the app file ([how](../argocd/external-secrets/README.md)).
 
 **Know what you are giving it.** Such a token can also merge: `main` requires a passing Validate, not a review.

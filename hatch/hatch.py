@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Write the app file for a one-container app, from a container image or a GitHub repository.
 
-    python new-app/new_app.py vaultwarden/server
-    python new-app/new_app.py https://github.com/owner/repo
+    python hatch/hatch.py vaultwarden/server
+    python hatch/hatch.py https://github.com/owner/repo
 
 It reads the image's ports and data folders from its registry (nothing is downloaded or run), asks you to
 confirm them, fills in 7-all-the-apps/template/template.yaml and updates the lists that need the new name.
@@ -216,7 +216,7 @@ def render(template, app):
 def deployment(document, folders):
     head, found, _ = document.partition("        volumeMounts:\n")
     if not found:
-        raise Stop("the template's Deployment has changed shape; update new_app.py")
+        raise Stop("the template's Deployment has changed shape; update hatch.py")
     head = head.rstrip("\n")
     head = re.sub(r"(?m)^  # Stop the old pod.*\n|^  strategy:\n    type: Recreate\n", "", head)
     if not folders:
@@ -253,7 +253,7 @@ def add_to_yaml_list(text, key, item):
 def replace_once(text, pattern, change, where):
     out, count = re.subn(pattern, change, text, count=1)
     if not count:
-        raise Stop(f"could not find the list in {where}; update new_app.py")
+        raise Stop(f"could not find the list in {where}; update hatch.py")
     return out
 
 
