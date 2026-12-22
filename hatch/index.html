@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hatch</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
 :root{--bg:#f5f6f8;--card:#fff;--text:#1a1d23;--muted:#667085;--line:#e3e6eb;--accent:#4f46e5;--on:#fff;
   --add:#e7f6ec;--del:#fdecec;--warn:#fff6e0;--bad:#fdecec;--bad-text:#a11a1a}
@@ -12,7 +13,7 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,"Segoe UI",sans-serif}
 main{max-width:720px;margin:0 auto;padding:40px 18px 80px}
-h1{margin:0;font-size:28px;letter-spacing:-.02em}
+h1{display:flex;align-items:center;gap:12px;margin:0;font-size:28px;letter-spacing:-.02em}
 h2{margin:0 0 14px;font-size:17px}
 .sub{color:var(--muted);margin:4px 0 24px}
 section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:16px}
@@ -39,11 +40,18 @@ pre{margin:0;padding:8px 0;border-top:1px solid var(--line);overflow:auto;max-he
 pre span{display:block;padding:0 12px;white-space:pre;min-height:1.4em}
 .a{background:var(--add)}.d{background:var(--del)}.h{color:var(--muted)}
 [hidden]{display:none!important}
+.party{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:9}
+.party>*{position:absolute;left:0;top:0}
+.wing{transform-box:view-box;animation:flap .16s ease-in-out infinite alternate}
+.wing.l{transform-origin:17px 36px}
+.wing.r{transform-origin:47px 36px;animation-name:flap-right}
+@keyframes flap{from{transform:rotate(38deg)}to{transform:rotate(-32deg)}}
+@keyframes flap-right{from{transform:rotate(-38deg)}to{transform:rotate(32deg)}}
 </style>
 </head>
 <body>
 <main>
-  <h1>Hatch</h1>
+  <h1><img src="/logo.svg" alt="" width="52" height="52">Hatch</h1>
   <p class="sub">Paste an image or a GitHub repository. You get a pull request; nothing deploys until you merge it.</p>
 
   <section>
@@ -157,6 +165,59 @@ $("form").addEventListener("submit", async event => {
   $("preview").scrollIntoView({behavior: "smooth"});
 });
 
+// Chicks and bits of shell shoot up from the bottom, then flutter down, when a pull request opens.
+function shell() {
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+  svg.setAttribute("viewBox", "0 0 32 24");
+  path.setAttribute("d", "M2 20C3 8 9 2 16 2s13 6 14 18l-7-5-7 7-7-7z");
+  for (const [k, v] of [["fill", "#fff6e3"], ["stroke", "#7a4a12"], ["stroke-width", "2"], ["stroke-linejoin", "round"]])
+    path.setAttribute(k, v);
+  svg.append(path);
+  return svg;
+}
+
+// A chick that has left its egg, flapping.
+function flyer() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 64 64");
+  svg.innerHTML = `<g stroke="#7a4a12" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" fill="#ffd43b">
+    <path class="wing l" d="M17 36C9 30 3 31 1 36c4 6 10 8 17 5"/><path class="wing r" d="M47 36c8-6 14-5 16 0-4 6-10 8-17 5"/>
+    <path fill="none" stroke="#ff8a1f" d="M26 54v6m-4 2 4-2 3 2M38 54v6m-3 2 3-2 4 2"/>
+    <ellipse cx="32" cy="34" rx="17" ry="21"/><path fill="none" d="M32 13c-1-5 1-8 5-9M32 13c-3-3-6-4-8-3"/>
+    <path fill="#ff8a1f" d="M27 34h10l-5 6z"/></g>
+    <g fill="#3b2408"><circle cx="25" cy="28" r="3"/><circle cx="39" cy="28" r="3"/></g>`;
+  return svg;
+}
+
+function confetti() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const party = el("div", "", "party");
+  party.setAttribute("aria-hidden", "true");
+  document.body.append(party);
+  const flights = [];
+  for (let i = 0; i < 70; i++) {
+    const flying = i % 6 === 3, chick = i % 6 === 0, size = (flying ? 40 : chick ? 30 : 16) + Math.random() * 18;
+    const piece = flying ? flyer() : chick ? el("img") : shell();
+    if (chick) { piece.src = "/logo.svg"; piece.alt = ""; }
+    piece.setAttribute("width", size); piece.setAttribute("height", size);
+    party.append(piece);
+    // Fired from the bottom middle: a quick climb that slows at the top, then a slower, swaying fall.
+    const from = innerWidth / 2 + (Math.random() - .5) * 80, spread = (Math.random() - .5) * innerWidth * 1.1;
+    const floor = innerHeight + 60, peak = innerHeight * (.05 + Math.random() * .5), top = .25 + Math.random() * .1;
+    const turn = (Math.random() - .5) * (flying ? 50 : 1400), sway = 8 + Math.random() * 10, phase = Math.random() * 6;
+    const frames = [];
+    for (let step = 0; step <= 40; step++) {
+      const t = step / 40, fall = Math.max(0, (t - top) / (1 - top));
+      const y = t < top ? floor - (floor - peak) * (1 - (1 - t / top) ** 2) : peak + (floor - peak) * fall ** 1.6;
+      const x = from + spread * (1 - (1 - t) ** 2.5) + Math.sin(phase + fall * sway) * 22 * fall;
+      frames.push({transform: `translate(${x}px, ${y}px) rotate(${turn * t}deg)`});
+    }
+    flights.push(piece.animate(frames,
+      {duration: 2800 + Math.random() * 1600, delay: Math.random() * 250, fill: "both"}).finished);
+  }
+  Promise.all(flights).then(() => party.remove());
+}
+
 $("open").addEventListener("click", async () => {
   const data = await call("/api/pull-request", answers(), $("open"));
   if (!data) return;
@@ -164,6 +225,7 @@ $("open").addEventListener("click", async () => {
   link.href = data.url; link.target = "_blank"; link.rel = "noopener";
   $("done").replaceChildren(link);
   $("open").hidden = true;
+  confetti();
 });
 </script>
 </body>

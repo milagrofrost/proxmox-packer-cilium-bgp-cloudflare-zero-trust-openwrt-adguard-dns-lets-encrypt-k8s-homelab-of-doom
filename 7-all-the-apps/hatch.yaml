@@ -57,7 +57,7 @@ spec:
       labels: {app: hatch}
       annotations:
         # A fingerprint of the code the pod runs. It changes with the code, so Argo CD replaces the pod.
-        hatch/code: "d5c07a3a1194"
+        hatch/code: "c8f1cac92ac1"
     spec:
       automountServiceAccountToken: false
       securityContext:

@@ -21,7 +21,7 @@ Add `--dry-run` to see the file without changing anything.
 
 ## Changing Hatch
 
-After changing `hatch.py`, `web.py` or `index.html`, run `python -m unittest discover hatch`. It fails and gives
+After changing `hatch.py`, `web.py`, `index.html` or `logo.svg`, run `python -m unittest discover hatch`. It fails and gives
 you the new `hatch/code` value to put in [the app file](../7-all-the-apps/hatch.yaml). Merging then restarts the pod.
 
 ## What it does
