@@ -74,7 +74,8 @@ happens by itself: if it turns Degraded within 30 minutes of an upgrade, a rever
 (see [argocd/README.md](argocd/README.md)).
 
 For an app with a database this may not be enough: if the new version changed the data, restore it
-from a backup too. The steps are in [RESTORE.md](RESTORE.md); they have been checked against the servers but not yet drilled.
+from a backup too. The steps are in [RESTORE.md](RESTORE.md); the database restores have been drilled into scratch copies,
+but never over a live app.
 
 ## Still done by hand
 

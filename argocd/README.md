@@ -92,8 +92,10 @@ nothing arrives:
 
 Things to know:
 
-- **If Home Assistant is down, nothing arrives**, including about Home Assistant. `homeass` waits for a manual Sync, so
-  you are there when it is upgraded, but a crash later goes unannounced. The daily health report still lists it.
+- **If Home Assistant is down, no Argo CD message arrives**, including about Home Assistant. `homeass` waits for a manual Sync, so
+  you are there when it is upgraded. A later crash sends no Argo CD message, but
+  [Gatus](../7-all-the-apps/gatus.yaml) messages Telegram itself when a service stops answering, and the daily
+  health report still lists it.
 - Only a sync that finished in the last 30 minutes counts as an upgrade, so switching this on doesn't announce
   every app. After a restart of the controller, an app that is still unhealthy or waiting for Sync is announced again.
 - Keep the app list in `on-waiting-for-sync` in step with the manual list in [apps/apps.yaml](apps/apps.yaml).
