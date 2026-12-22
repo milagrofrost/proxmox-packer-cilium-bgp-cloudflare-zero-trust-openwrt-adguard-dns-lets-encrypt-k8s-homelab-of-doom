@@ -105,6 +105,15 @@ def steps(app):
     return result
 
 
+def description(app):
+    """The pull request's text. A new public name is said up front (AGENTS.md)."""
+    published = ("" if app["home_only"] else
+                 f"**This puts a new name on the internet: `{app['name']}.frostbit.in`**, behind the Cloudflare "
+                 f"Access sign-in. It is added to `published:` in `{hatch.RULES}`.\n\n")
+    return (f"Written by Hatch from `{app['image'].split('@')[0]}`.\n\n{published}"
+            f"Purpose: {app['purpose']}\n\nBefore merging:\n" + "\n".join(f"- {s}" for s in steps(app)))
+
+
 def open_pull_request(request):
     if not TOKEN:
         raise hatch.Stop("no GitHub token is set up, so this page can only preview")
@@ -118,9 +127,8 @@ def open_pull_request(request):
         "message": f"Add {app['name']}", "tree": tree["sha"], "parents": [base]})
     branch = f"hatch/{app['name']}-{int(time.time())}"
     github("POST", "git/refs", {"ref": "refs/heads/" + branch, "sha": commit["sha"]})
-    body = (f"Written by Hatch from `{app['image'].split('@')[0]}`.\n\n"
-            f"Purpose: {app['purpose']}\n\nBefore merging:\n" + "\n".join(f"- {s}" for s in steps(app)))
-    pull = github("POST", "pulls", {"title": f"Add {app['name']}", "head": branch, "base": "main", "body": body})
+    pull = github("POST", "pulls", {"title": f"Add {app['name']}",
+                                     "head": branch, "base": "main", "body": description(app)})
     return {"url": pull["html_url"], "steps": steps(app)}
 
 

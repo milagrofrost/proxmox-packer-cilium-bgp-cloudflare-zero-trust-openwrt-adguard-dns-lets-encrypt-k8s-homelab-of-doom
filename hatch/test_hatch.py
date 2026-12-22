@@ -169,6 +169,11 @@ class Web(Scratch):
         with self.assertRaises(hatch.Stop):
             self.preview(self.request(source="10.0.0.1:5000/x:1.0"))
 
+    def test_the_pull_request_says_when_it_publishes_a_name(self):
+        app_ = app()
+        self.assertIn("new name on the internet: `demo.frostbit.in`", web.description(app_))
+        self.assertNotIn("on the internet", web.description(app(home_only=True, why_home="cameras")))
+
     def test_no_token_no_pull_request(self):
         with mock.patch.object(web, "TOKEN", ""), self.assertRaises(hatch.Stop):
             web.open_pull_request(self.request())
