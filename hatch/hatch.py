@@ -105,6 +105,9 @@ class Registry:
             if not builds:
                 raise Stop(f"{tag} has no linux/amd64 build, and the nodes need one")
             _, manifest = self.get(f"manifests/{builds[0]}")
+        if "config" not in manifest:
+            # Docker's first manifest format, long retired: it has no list of ports or data folders.
+            raise Stop("that image is in an old format this cannot read. Look for a newer image of the app")
         _, blob = self.get(f"blobs/{manifest['config']['digest']}")
         return digest, blob.get("config") or {}
 

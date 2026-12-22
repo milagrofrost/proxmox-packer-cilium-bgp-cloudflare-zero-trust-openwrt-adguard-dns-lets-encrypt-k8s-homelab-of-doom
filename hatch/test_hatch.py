@@ -85,6 +85,11 @@ class Reading(unittest.TestCase):
         with self.assertRaises(hatch.Stop):
             hatch.parse_image("o/r; rm -rf")
 
+    def test_old_image_format_is_refused(self):
+        old = (DIGEST, {"schemaVersion": 1, "fsLayers": []})
+        with mock.patch.object(hatch.Registry, "get", return_value=old), self.assertRaises(hatch.Stop):
+            hatch.Registry("docker.io", "x/demo").image("latest")
+
     def test_floating_tags(self):
         for tag in ("latest", "stable", "2", "v2-alpine"):
             self.assertTrue(hatch.floating(tag), tag)
