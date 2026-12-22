@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hatch</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#1a1d23;--muted:#667085;--line:#e3e6eb;--accent:#4f46e5;--on:#fff;
+  --add:#e7f6ec;--del:#fdecec;--warn:#fff6e0;--bad:#fdecec;--bad-text:#a11a1a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--text:#e8eaed;--muted:#98a2b3;
+  --line:#2a2f38;--accent:#7c74ff;--on:#fff;--add:#14331f;--del:#3a1b1d;--warn:#332a12;--bad:#3a1b1d;--bad-text:#ffb4b4}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,"Segoe UI",sans-serif}
+main{max-width:720px;margin:0 auto;padding:40px 18px 80px}
+h1{margin:0;font-size:28px;letter-spacing:-.02em}
+h2{margin:0 0 14px;font-size:17px}
+.sub{color:var(--muted);margin:4px 0 24px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:16px}
+label{display:block;font-weight:600;margin:14px 0 6px}
+#find label,.row>div>label{margin-top:0}
+.hint{font-weight:400;color:var(--muted);font-size:13px}
+input[type=text],textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:9px;
+  background:var(--bg);color:var(--text);font:inherit}
+input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.row{display:flex;gap:10px}.row>*{flex:1}.row>button{flex:0 0 auto}
+.check{display:flex;gap:10px;align-items:flex-start;margin-top:14px;font-weight:400}
+.check input{margin-top:5px}
+button{background:var(--accent);color:var(--on);border:0;border-radius:9px;padding:10px 18px;font:inherit;
+  font-weight:600;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+.actions{margin-top:20px}
+.note{background:var(--warn);border-radius:9px;padding:9px 12px;margin:0 0 8px;font-size:14px}
+.error{background:var(--bad);color:var(--bad-text);border-radius:12px;padding:12px 16px;margin-bottom:16px}
+code,pre{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.image{word-break:break-all;color:var(--muted)}
+details{border:1px solid var(--line);border-radius:9px;margin-bottom:8px}
+summary{padding:9px 12px;cursor:pointer}
+pre{margin:0;padding:8px 0;border-top:1px solid var(--line);overflow:auto;max-height:420px}
+pre span{display:block;padding:0 12px;white-space:pre;min-height:1.4em}
+.a{background:var(--add)}.d{background:var(--del)}.h{color:var(--muted)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Hatch</h1>
+  <p class="sub">Paste an image or a GitHub repository. You get a pull request; nothing deploys until you merge it.</p>
+
+  <section>
+    <form id="find">
+      <label for="source">Image or repository</label>
+      <div class="row">
+        <input type="text" id="source" required autocomplete="off" spellcheck="false"
+          placeholder="vaultwarden/server  or  https://github.com/owner/repo">
+        <button>Look it up</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="error" id="error" role="alert" hidden></div>
+
+  <section id="details" hidden>
+    <h2>Check the guesses</h2>
+    <p class="image"><code id="image"></code></p>
+    <div id="notes"></div>
+    <form id="form">
+      <div class="row">
+        <div><label for="name">Name</label><input type="text" id="name" required></div>
+        <div><label for="port">Web page port</label><input type="text" id="port" inputmode="numeric" required></div>
+      </div>
+      <label for="purpose">What is it for?</label><input type="text" id="purpose" required>
+      <label for="folders">Data folders <span class="hint">one per line, empty if it saves nothing</span></label>
+      <textarea id="folders" rows="3" spellcheck="false"></textarea>
+      <label class="check"><input type="checkbox" id="database" checked>
+        <span>A database, or anything an upgrade could convert, is in there <span class="hint">(it will wait for Sync)</span></span></label>
+      <label class="check"><input type="checkbox" id="needs_more">
+        <span>It needs a separate database, a password or a key before it will start</span></label>
+      <label class="check"><input type="checkbox" id="home_only">
+        <span>Home network only <span class="hint">(default: a public name behind the Cloudflare sign-in)</span></span></label>
+      <div id="why" hidden><label for="why_home">Why home only?</label><input type="text" id="why_home"></div>
+      <div class="actions"><button>Preview changes</button></div>
+    </form>
+  </section>
+
+  <section id="preview" hidden>
+    <h2>What will change</h2>
+    <div id="files"></div>
+    <h2 style="margin-top:20px">Then</h2>
+    <ol id="steps"></ol>
+    <button id="open">Open pull request</button>
+    <p class="hint" id="readonly" hidden>Preview only: no GitHub token is set up for this page.</p>
+    <p id="done"></p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+let source = "";
+
+async function call(path, body, button) {
+  $("error").hidden = true;
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "Working…";
+  try {
+    const reply = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Hatch": "1"}, body: JSON.stringify(body)});
+    const data = await reply.json().catch(() => ({error: "The server's answer could not be read. Reload the page and try again."}));
+    if (!reply.ok) throw new Error(data.error);
+    return data;
+  } catch (e) {
+    $("error").textContent = e.message; $("error").hidden = false;
+    $("error").scrollIntoView({block: "nearest"});
+  } finally {
+    button.disabled = false; button.textContent = label;
+  }
+}
+
+const answers = () => ({
+  source, name: $("name").value.trim(), port: $("port").value.trim(), purpose: $("purpose").value,
+  folders: $("folders").value.split("\n"), database: $("database").checked,
+  needs_more: $("needs_more").checked, home_only: $("home_only").checked, why_home: $("why_home").value});
+
+$("find").addEventListener("submit", async event => {
+  event.preventDefault();
+  source = $("source").value.trim();
+  $("details").hidden = $("preview").hidden = true;
+  const info = await call("/api/inspect", {source}, event.submitter || $("find").querySelector("button"));
+  if (!info) return;
+  $("form").reset(); $("why").hidden = true;
+  $("image").textContent = info.image;
+  $("notes").replaceChildren(...info.notes.map(n => el("p", n, "note")));
+  $("name").value = info.name; $("port").value = info.port || ""; $("folders").value = info.folders.join("\n");
+  $("details").hidden = false;
+});
+
+$("home_only").addEventListener("change", () => $("why").hidden = !$("home_only").checked);
+// A preview is only good for the answers it was made from.
+$("form").addEventListener("input", () => $("preview").hidden = true);
+$("source").addEventListener("input", () => $("details").hidden = $("preview").hidden = true);
+
+$("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  $("preview").hidden = true;
+  const data = await call("/api/preview", answers(), $("form").querySelector("button"));
+  if (!data) return;
+  $("files").replaceChildren(...data.files.map(file => {
+    const box = el("details"), pre = el("pre");
+    box.open = file.new;
+    box.append(el("summary", (file.new ? "New: " : "Changed: ") + file.path));
+    for (const line of file.diff.split("\n"))
+      pre.append(el("span", line, line.startsWith("+") ? "a" : line.startsWith("-") ? "d" : line.startsWith("@@") ? "h" : ""));
+    box.append(pre);
+    return box;
+  }));
+  $("steps").replaceChildren(...data.steps.map(s => el("li", s)));
+  $("open").hidden = !data.can_open; $("readonly").hidden = data.can_open; $("done").textContent = "";
+  $("preview").hidden = false;
+  $("preview").scrollIntoView({behavior: "smooth"});
+});
+
+$("open").addEventListener("click", async () => {
+  const data = await call("/api/pull-request", answers(), $("open"));
+  if (!data) return;
+  const link = el("a", "Pull request opened");
+  link.href = data.url; link.target = "_blank"; link.rel = "noopener";
+  $("done").replaceChildren(link);
+  $("open").hidden = true;
+});
+</script>
+</body>
+</html>
