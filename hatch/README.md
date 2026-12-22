@@ -19,6 +19,11 @@ It asks a few questions, with its best guess in brackets. Enter accepts. Then:
 
 Add `--dry-run` to see the file without changing anything.
 
+## Changing Hatch
+
+After changing `hatch.py`, `web.py` or `index.html`, run `python -m unittest discover hatch`. It fails and gives
+you the new `hatch/code` value to put in [the app file](../7-all-the-apps/hatch.yaml). Merging then restarts the pod.
+
 ## What it does
 
 - Reads the ports, data folders and digest from the image's registry. It downloads and runs nothing.
