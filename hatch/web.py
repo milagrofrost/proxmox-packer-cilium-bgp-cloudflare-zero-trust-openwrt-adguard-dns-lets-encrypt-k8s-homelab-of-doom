@@ -28,6 +28,7 @@ REPO = os.environ.get(
 REPO_DIR = os.environ.get("REPO_DIR")
 TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 PAGE = pathlib.Path(__file__).with_name("index.html")
+LOGO = PAGE.with_name("logo.svg")
 # The server fetches whatever it is asked for, so only from registries on this list.
 REGISTRIES = ("docker.io", "ghcr.io", "lscr.io", "quay.io")
 NEEDED = {hatch.TEMPLATE, hatch.APPSET, hatch.RULES, hatch.GOVERNANCE, hatch.AUTO_REVERT,
@@ -152,6 +153,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, b"ok", "text/plain")
         elif self.path == "/":
             self.send(200, PAGE.read_bytes(), "text/html")
+        elif self.path == "/logo.svg":
+            self.send(200, LOGO.read_bytes(), "image/svg+xml")
         else:
             self.send(404, {"error": "not found"})
 

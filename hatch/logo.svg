@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="A chick hatching from an egg">
+  <g stroke="#7a4a12" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <!-- chick -->
+    <path fill="#ffd43b" d="M32 15c-11 0-18 8-18 19v12h36V34c0-11-7-19-18-19z"/>
+    <path fill="#ffd43b" d="M15 34c-6-1-9 2-10 6 4 1 8 1 11-1M49 34c6-1 9 2 10 6-4 1-8 1-11-1"/>
+    <!-- the top of the shell, worn as a hat: in front of the head -->
+    <path fill="#fff6e3" d="M14 20C14 9 21 2.5 30 2.5s16 6.5 16 17.5l-8-4.5-8 5.5-8-5.5z" transform="rotate(-16 30 13)"/>
+    <!-- bottom of the shell -->
+    <path fill="#fff6e3" d="M11 40l7 6 7-7 7 7 7-7 7 7 7-6c0 13-9 21-21 21s-21-8-21-21z"/>
+  </g>
+  <g fill="#3b2408">
+    <circle cx="25" cy="28" r="3"/><circle cx="39" cy="28" r="3"/>
+  </g>
+  <g fill="#fff"><circle cx="26" cy="27" r="1"/><circle cx="40" cy="27" r="1"/></g>
+  <path fill="#ff8a1f" stroke="#7a4a12" stroke-width="1.6" stroke-linejoin="round" d="M27 33h10l-5 6z"/>
+  <g fill="#ff9d7a" opacity=".65"><circle cx="20" cy="34" r="2.5"/><circle cx="44" cy="34" r="2.5"/></g>
+</svg>
