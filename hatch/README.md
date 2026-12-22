@@ -39,16 +39,15 @@ declare, so check the app's documentation.
 
 ## Letting the web page open pull requests
 
-Without a token it only previews. To switch it on, you (not an agent) create a fine-grained GitHub token for
-this repository only, with **Contents** and **Pull requests** read and write, and put it in the cluster:
+Without a token it only previews. The token is `hatch-github` in Google Secret Manager, as `{"token":"..."}`
+([how secrets work](../argocd/external-secrets/README.md)). It is a fine-grained GitHub token for this
+repository only, with **Contents** and **Pull requests** read and write, which you (not an agent) create.
+
+To replace it, add a new version of the secret. External Secrets copies it within an hour; then restart:
 
 ```powershell
-kubectl -n hatch create secret generic github --from-literal=token=PASTE_IT_HERE
 kubectl -n hatch rollout restart deploy/deploy
 ```
 
-That types the token into your shell history. To keep it in Google Secret Manager instead, as `hatch-github`,
-add an `ExternalSecret` named `github` to the app file ([how](../argocd/external-secrets/README.md)).
-
-**Know what you are giving it.** Such a token can also merge: `main` requires a passing Validate, not a review.
+**Know what it can do.** The token can also merge: `main` requires a passing Validate, not a review.
 Anyone who took over the pod could use it to deploy to the cluster.

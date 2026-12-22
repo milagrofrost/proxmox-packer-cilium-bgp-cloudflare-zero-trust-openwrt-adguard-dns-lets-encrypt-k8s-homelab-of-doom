@@ -4,9 +4,8 @@
 # so the pod's hatch/code annotation changes with the code, and Argo CD then replaces the pod.
 # The template and lists are read from main at every preview, so those need no restart.
 #
-# It has no access to the cluster. It can only preview until there is a Secret "github" with a key "token"
-# here (see hatch/README.md). With one, anyone who can open the page can open a pull request; nothing
-# deploys until it is merged.
+# It has no access to the cluster. With its GitHub token (below), anyone who can open the page can open a
+# pull request; nothing deploys until it is merged.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -14,6 +13,22 @@ metadata:
   labels: {app: hatch}
   annotations:
     catalog.frostbit.in/purpose: "Hatch: a web page that turns a container image into a pull request"
+---
+# The GitHub token that lets the page open pull requests: hatch-github in Google Secret Manager.
+# The pod reads it when it starts, so after changing it:   kubectl -n hatch rollout restart deploy/deploy
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: hatch}
+  name: github
+  namespace: hatch
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: github, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: hatch-github}
 ---
 apiVersion: v1
 kind: Service
