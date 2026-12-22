@@ -1,0 +1,123 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: it-tools
+  annotations:
+    catalog.frostbit.in/purpose: "just cuz"
+  name: it-tools
+---
+
+
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: it-tools
+    service-type: internal
+  name: service
+  namespace: it-tools
+spec:
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: it-tools
+    port: 80
+    targetPort: 80
+  selector:
+    app: it-tools
+  type: LoadBalancer
+---
+
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: it-tools
+  name: deploy
+  namespace: it-tools
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: it-tools
+  template:
+    metadata:
+      labels:
+        app: it-tools
+    spec:
+      containers:
+      - image: ghcr.io/corentinth/it-tools:2024.10.22-7ca5933@sha256:8b8128748339583ca951af03dfe02a9a4d7363f61a216226fc28030731a5a61f
+        name: container
+        ports:
+        - containerPort: 80
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: it-tools
+  name: gateway
+  namespace: it-tools
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: it-tools.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: it-tools.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-it-tools
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: it-tools
+  name: route
+  namespace: it-tools
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: it-tools
+  rules:
+  - backendRefs:
+    - name: service
+      port: 80
+    matches: null
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: it-tools
+  name: tunnel
+  namespace: it-tools
+subjects:
+- name: gateway
+  spec:
+    fqdn: it-tools.frostbit.in
+    target: http://cilium-gateway-gateway.it-tools.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
