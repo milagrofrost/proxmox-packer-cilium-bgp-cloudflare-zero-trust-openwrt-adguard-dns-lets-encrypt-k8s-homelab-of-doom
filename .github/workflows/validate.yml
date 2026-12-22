@@ -37,5 +37,7 @@ jobs:
           python3 -m pip install --quiet pyyaml==6.0.3
       - name: Test the rules
         run: python3 -m unittest discover .github/validate
+      - name: Test the new-app script
+        run: python3 -m unittest discover new-app
       - name: Validate
         run: python3 .github/validate/validate.py

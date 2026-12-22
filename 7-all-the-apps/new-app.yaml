@@ -1,0 +1,176 @@
+# The web page for new-app/: paste an image or a GitHub repository, check the guesses, get a pull request.
+#
+# The code is not in this file. When the pod starts, it takes new-app/ from the main branch and installs PyYAML,
+# so after changing the code:   kubectl -n new-app rollout restart deploy/deploy
+# The template and lists are read from main at every preview, so those need no restart.
+#
+# It has no access to the cluster. It can only preview until there is a Secret "github" with a key "token"
+# here (see new-app/README.md). With one, anyone who can open the page can open a pull request; nothing
+# deploys until it is merged.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: new-app
+  labels: {app: new-app}
+  annotations:
+    catalog.frostbit.in/purpose: "New app: a web page that turns a container image into a pull request"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service
+  namespace: new-app
+  labels: {app: new-app, service-type: internal}
+spec:
+  type: LoadBalancer
+  ports:
+  - {name: new-app, port: 8080, targetPort: 8080}
+  selector: {app: new-app}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy
+  namespace: new-app
+  labels: {app: new-app}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: new-app}
+  template:
+    metadata:
+      labels: {app: new-app}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      initContainers:
+      - name: fetch
+        image: docker.io/library/python:3.13.18-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+        env:
+        - {name: HOME, value: /tmp}
+        command: [sh, -ec]
+        args:
+        - |
+          pip install --no-cache-dir --disable-pip-version-check --target /app/deps pyyaml==6.0.3
+          python - <<'PY'
+          import io, tarfile, urllib.request
+          url = ("https://codeload.github.com/milagrofrost/"
+                 "proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom"
+                 "/tar.gz/refs/heads/main")
+          data = io.BytesIO(urllib.request.urlopen(url, timeout=60).read())
+          with tarfile.open(fileobj=data, mode="r:gz") as tar:
+              for member in tar.getmembers():
+                  path = member.name.partition("/")[2]
+                  if member.isfile() and path.startswith("new-app/") and path.count("/") == 1:
+                      member.name = path.partition("/")[2]
+                      tar.extract(member, "/app/code", filter="data")
+          PY
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - {name: app, mountPath: /app}
+        - {name: tmp, mountPath: /tmp}
+      containers:
+      - name: container
+        image: docker.io/library/python:3.13.18-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+        command: [python, -u, /app/code/web.py]
+        env:
+        - {name: PYTHONPATH, value: /app/deps}
+        - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+        - name: GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef: {name: github, key: token, optional: true}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+        resources:
+          requests: {cpu: 10m, memory: 48Mi}
+          limits: {memory: 192Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - {name: app, mountPath: /app, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: app
+        emptyDir: {sizeLimit: 50Mi}
+      - name: tmp
+        emptyDir: {sizeLimit: 100Mi}
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: new-app
+  name: gateway
+  namespace: new-app
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: new-app.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: new-app.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-new-app
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: new-app
+  name: route
+  namespace: new-app
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: new-app
+  rules:
+  - backendRefs:
+    - name: service
+      port: 8080
+    matches: null
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: new-app
+  name: tunnel
+  namespace: new-app
+subjects:
+- name: gateway
+  spec:
+    fqdn: new-app.frostbit.in
+    target: http://cilium-gateway-gateway.new-app.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
