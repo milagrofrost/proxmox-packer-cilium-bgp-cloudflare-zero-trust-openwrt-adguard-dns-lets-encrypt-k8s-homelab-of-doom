@@ -73,6 +73,9 @@ metadata:
   namespace: #APP_NAME
 spec:
   replicas: 1
+  # Stop the old pod first, so two copies never share the same files.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: #APP_NAME
