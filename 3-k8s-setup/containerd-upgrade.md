@@ -19,7 +19,7 @@ Other images on jlesage baseimage 4.14 or newer will hit the same error. If `dir
    - Or the GitHub release tarball.
    - `containerd.io` normally bundles its own `runc`, which conflicts with Ubuntu's `runc` package.
 3. **Backup:** run a Velero backup of the namespaces that matter, and copy `/etc/containerd/config.toml` on each node.
-4. **Access:** `packer@10.10.101.251` and `.252` accept `id_ed25519`. `.253` (`k8s-w2`) did not. Fix that first.
+4. **Access:** all three nodes accept `id_ed25519` as `packer`, with passwordless `sudo` checked on `k8s-w2`.
 
 ## Order
 One worker at a time, then the control plane last. `k8s-m1` is the only control-plane node, so the API is unavailable while its containerd restarts. Running pods keep running.

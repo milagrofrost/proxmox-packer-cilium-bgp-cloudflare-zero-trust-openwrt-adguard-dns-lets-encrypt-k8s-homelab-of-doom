@@ -1,0 +1,32 @@
+# Helm values that make each Cilium agent write down who talks to whom, as the evidence for
+# network policies. Layered over the installed values; see ../6-flow-recording.md.
+#
+# One record per distinct source, destination, port and verdict each hour, with a count.
+hubble:
+  export:
+    static:
+      enabled: true
+      # On the node's /run, which is memory: a reboot empties it.
+      filePath: /var/run/cilium/hubble/events.log
+      fileMaxSizeMb: 20
+      fileMaxBackups: 5
+      aggregationInterval: 1h
+      # Source ports and pod names are left out, or nearly every connection would be its own record.
+      fieldAggregate:
+      - source.namespace
+      - source.labels
+      - destination.namespace
+      - destination.labels
+      - IP.source
+      - IP.destination
+      - l4.TCP.destination_port
+      - l4.UDP.destination_port
+      - verdict
+      - is_reply
+      denyList:
+      # Replies: the policies are written for whoever opens the connection.
+      - '{"reply":[true]}'
+      # The pod's own node (kubelet probes and the like), which Cilium lets in by default.
+      - '{"source_label":["reserved:host"]}'
+      # Socket-level duplicates that show a Service address instead of the pod behind it.
+      - '{"event_type":[{"type":9}]}'
