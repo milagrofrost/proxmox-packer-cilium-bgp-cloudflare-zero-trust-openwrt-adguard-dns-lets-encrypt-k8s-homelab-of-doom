@@ -1,4 +1,5 @@
 """Run with: python -m unittest discover hatch"""
+import hashlib
 import shutil
 import tempfile
 import unittest
@@ -171,6 +172,18 @@ class Web(Scratch):
     def test_no_token_no_pull_request(self):
         with mock.patch.object(web, "TOKEN", ""), self.assertRaises(hatch.Stop):
             web.open_pull_request(self.request())
+
+
+class Deployed(unittest.TestCase):
+    def test_the_app_file_has_the_fingerprint_of_the_code(self):
+        # The pod takes the code from main when it starts. Argo CD only replaces it if the app file changes.
+        code = hashlib.sha256()
+        for name in ("hatch.py", "web.py", "index.html"):
+            code.update((hatch.ROOT / "hatch" / name).read_bytes().replace(b"\r\n", b"\n"))
+        expected = code.hexdigest()[:12]
+        text = (hatch.ROOT / "7-all-the-apps/hatch.yaml").read_text(encoding="utf-8")
+        self.assertIn(f'hatch/code: "{expected}"', text,
+                      f'the code changed: set hatch/code to "{expected}" in 7-all-the-apps/hatch.yaml')
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # The web page for hatch/: paste an image or a GitHub repository, check the guesses, get a pull request.
 #
 # The code is not in this file. When the pod starts, it takes hatch/ from the main branch and installs PyYAML,
-# so after changing the code:   kubectl -n hatch rollout restart deploy/deploy
+# so the pod's hatch/code annotation changes with the code, and Argo CD then replaces the pod.
 # The template and lists are read from main at every preview, so those need no restart.
 #
 # It has no access to the cluster. It can only preview until there is a Secret "github" with a key "token"
@@ -40,6 +40,9 @@ spec:
   template:
     metadata:
       labels: {app: hatch}
+      annotations:
+        # A fingerprint of the code the pod runs. It changes with the code, so Argo CD replaces the pod.
+        hatch/code: "a3ba0de940e9"
     spec:
       automountServiceAccountToken: false
       securityContext:
