@@ -174,13 +174,17 @@ Pi.
 | "App backups need attention" email | `/var/log/apps-backup.log` on the Pi, `/var/log/app-db-dumps.log` on `k8s-m1` |
 | Daily report lists a problem | `/var/log/homelab-report.log` on the Proxmox host |
 | Telegram: app not healthy, or sync failed | The app in Argo CD, then `kubectl -n <app> get pods` and `kubectl -n <app> logs deploy/deploy` |
+| Telegram from Gatus: a check is down | The history at gatus.frostbit.in, then the app or machine it names |
 | Degraded right after an upgrade | An app without data gets an auto-revert pull request. With data: [RESTORE.md](RESTORE.md) |
 | Semaphore drift check failed | A host differs from the repo. Put the change in the repo, or redeploy ([DEPLOYING.md](DEPLOYING.md)) |
 | Access check failed | **Do this first.** A published name may not be asking for sign-in ([how it works](4-zero-trust/access-check/README.md)) |
 | iCloud login expiring | Sign in again with icloudpd `--auth-only`, or send `user auth` to its Telegram bot |
 | The report stopped arriving | The Pi warns you. Check cron and the log on the Proxmox host |
 
-Alerts about app health travel through Home Assistant. **If Home Assistant is down, you get none.**
+Argo CD's messages (upgraded, unhealthy, sync failed, waiting for Sync) travel through Home Assistant.
+**If Home Assistant is down, you get none of those.** [Gatus](7-all-the-apps/gatus.yaml) messages Telegram
+itself, so it still reports a service that stops answering, Home Assistant included. It runs in the cluster,
+so **if the cluster or the Proxmox host is down, Gatus is silent too.**
 
 ## Routine
 

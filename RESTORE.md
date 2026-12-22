@@ -4,9 +4,9 @@ Reverting a pull request puts the old **image** back. It does not undo what the 
 app's **data**. For Home Assistant and MyBibliotheca (Postgres) you may also need to put the data back.
 Those apps wait for **Sync** in Argo CD for this reason (see [UPDATES.md](UPDATES.md)).
 
-> **Status: written from what is on the servers, not yet tried.** The files and commands below were checked
-> read-only on 2026-12-17. No restore has been run. Do the [drill](#drill) once, on a quiet evening, and
-> fix whatever this page got wrong.
+> **Status: partly tried.** On 2026-12-17 the backups were restored into scratch copies: the Postgres dump,
+> Home Assistant's own backup and its database copy (see [Drill](#drill)). **Not tried:** restoring over a
+> live app, restoring an app folder from a nightly snapshot, or rebuilding after losing the Pi.
 
 ## What backups exist
 
