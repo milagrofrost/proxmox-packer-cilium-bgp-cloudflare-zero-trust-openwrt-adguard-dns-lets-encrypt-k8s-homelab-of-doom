@@ -86,6 +86,10 @@ spec:
       containers:
       - image: docker.io/aceberg/watchyourlan:2.1.4@sha256:f77532ca7c3c9a4398cb094df7674013a3d7fcf4699386f1e456c24df6fef00e
         name: container
+        env:
+        # The node's interface to scan. Overrides the one saved on the Config page.
+        - name: IFACES
+          value: eth0
         ports:
         - containerPort: 8840
         volumeMounts:
