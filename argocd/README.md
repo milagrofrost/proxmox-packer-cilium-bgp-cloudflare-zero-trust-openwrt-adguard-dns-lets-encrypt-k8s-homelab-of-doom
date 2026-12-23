@@ -70,8 +70,9 @@ Single sign-on (`dex`) is switched off to save memory.
 
 Argo CD's notifications controller sends messages to Telegram, by two routes:
 
-- **Directly**, when an app is **not healthy** or **fails to sync**. It uses Gatus's bot and chat (the `telegram`
-  secret in Google Secret Manager), and works when Home Assistant is down.
+- **Directly**, when an app is **not healthy** or **fails to sync**. It uses Gatus's bot and chat, and works when Home Assistant
+  is down. The `telegram-token` and `telegram-chat-id` keys are a copy of `token` and `chat_id` from the `telegram`
+  secret in Google Secret Manager, so change both if the bot changes.
 - **Through a Home Assistant webhook**, when an app is **upgraded and healthy** or has a change **waiting for a
   manual Sync** (`homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`).
 

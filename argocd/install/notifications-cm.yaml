@@ -27,7 +27,7 @@ data:
       value: application/json
 
   # Telegram's Bot API, with Gatus's bot and chat. The `telegram-token` and `telegram-chat-id` keys of
-  # `argocd-notifications-secret` come from argocd/external-secrets/cluster.yaml.
+  # `argocd-notifications-secret` come from Google Secret Manager, like its other keys.
   service.webhook.telegram: |
     url: https://api.telegram.org/bot$telegram-token/sendMessage?chat_id=$telegram-chat-id
     headers:
