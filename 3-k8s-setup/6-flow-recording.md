@@ -25,25 +25,31 @@ The first records appear after an hour. On any agent:
 kubectl -n kube-system exec ds/cilium -c cilium-agent -- sh -c 'tail -n 3 /var/run/cilium/hubble/events.log'
 ```
 
-Each line has the source, the destination, the port, the verdict and, under `aggregate`, a count. If the
-file is not there after an hour, look for `hubble` errors in the agent's log.
+Each connection line has `"flow"` in it, with the source, the destination, the port, the verdict and, under
+`aggregate`, a count. The file also holds Cilium's own `agent_event` lines; ignore them. If there is still
+no `"flow"` line after an hour, look for `hubble` errors in the agent's log.
 
 ## Collect
 
-Leave it for at least a week, so weekday jobs, nightly backups and a weekend are all in it. Then take a
-copy from every node:
+Leave it for at least a week, so weekday jobs, nightly backups and a weekend are all in it. The files on a
+node are in its memory, so a reboot loses them. [flow-records](../7-all-the-apps/flow-records.yaml) copies
+them every hour to `/nfsshare/apps/flow-records/<node>/<boot id>/` on the NFS server, through
+2026-12-30. A reboot then loses at most the last two hours.
 
-```sh
-for p in $(kubectl -n kube-system get pods -l k8s-app=cilium -o name); do
-  kubectl -n kube-system exec $p -c cilium-agent -- sh -c 'cat /var/run/cilium/hubble/events*.log' > "flows-${p##*/}.json"
-done
-```
-
-The files are in the node's memory, so **a reboot loses them**. Collect before rebooting a node. They name
-addresses on the home network and on the internet, so keep them out of this repo.
+The copies name addresses on the home network and on the internet, so keep them out of this repo.
 
 A week does not show everything: certificate renewals, restores and anything rarely used still need
 their own rules, taken from the app's configuration.
+
+When the week is over, delete `7-all-the-apps/flow-records.yaml` and its line in
+`.github/validate/rules.yaml`. Argo CD leaves running things alone when a file is removed, so also run
+(the copies stay on the NFS server):
+
+```sh
+kubectl -n argocd delete application flow-records --ignore-not-found
+kubectl delete namespace flow-records
+kubectl delete pv nfs-flow-records
+```
 
 ## Turn it off
 

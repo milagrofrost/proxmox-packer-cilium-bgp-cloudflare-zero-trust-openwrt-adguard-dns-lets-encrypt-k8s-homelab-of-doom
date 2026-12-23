@@ -39,6 +39,8 @@ exceptions:
   host-access:
   - 7-all-the-apps/catalog.yaml ClusterRoleBinding/catalog-read cluster-wide-role
   - 7-all-the-apps/flying-k8s.yaml ClusterRoleBinding/flyingk8s-metrics-rolebinding cluster-wide-role
+  # Temporary: reads Cilium's flow records from each node, read-only.
+  - 7-all-the-apps/flow-records.yaml DaemonSet/flow-records/copy hostPath
   - 7-all-the-apps/homeass.yaml Deployment/homeass/deploy hostNetwork
   - 7-all-the-apps/lan.yaml Deployment/lan/deploy hostNetwork
   - 7-all-the-apps/netatalk.yaml Deployment/netatalk/deploy NET_ADMIN
