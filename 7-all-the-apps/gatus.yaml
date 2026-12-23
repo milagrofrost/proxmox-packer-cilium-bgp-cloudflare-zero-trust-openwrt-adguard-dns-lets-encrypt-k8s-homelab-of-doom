@@ -128,6 +128,14 @@ data:
       interval: 1m
       conditions: ["[CONNECTED] == true"]
       alerts: [{type: telegram}]
+    # The OBi200 the home phone plugs into (its address is reserved on the router). This says the box is
+    # up, not that the line is registered; Home Assistant watches that.
+    - name: Home phone adapter
+      group: Machines
+      url: tcp://10.10.101.165:80
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
     # Reached through the router and Tailscale, so the response time is the trip to the barn.
     - name: Barn Pi (SSH)
       group: Machines
