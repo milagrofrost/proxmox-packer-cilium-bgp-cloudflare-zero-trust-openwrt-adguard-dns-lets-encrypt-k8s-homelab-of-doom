@@ -8,6 +8,10 @@ kind: ConfigMap
 metadata:
   name: argocd-notifications-cm
 data:
+  # Argo CD's own address, for the links in the messages ({{.context.argocdUrl}}).
+  context: |
+    argocdUrl: https://argocd.frostbit.in
+
   # Starts the auto-revert workflow on GitHub. The token is the `github-dispatch-token` key of the
   # `argocd-notifications-secret` Secret, kept out of git.
   service.webhook.github-dispatch: |
