@@ -1,5 +1,6 @@
-# Argo CD notifications: tell Home Assistant, which sends it on to Telegram, when an app is upgraded,
-# is unhealthy, fails to sync, or has a change waiting for a manual Sync.
+# Argo CD notifications: when an app is upgraded or has a change waiting for a manual Sync, tell Home
+# Assistant, which sends it on to Telegram. When an app is unhealthy or fails to sync, tell Telegram
+# directly, so the message arrives when Home Assistant is what broke.
 # The webhook address (it holds Home Assistant's secret webhook id) is not in this repo: it comes from the
 # `homeass-webhook-url` key of the `argocd-notifications-secret` Secret. See argocd/README.md.
 apiVersion: v1
@@ -25,7 +26,15 @@ data:
     - name: Content-Type
       value: application/json
 
-  # Home Assistant reads trigger.json.title and trigger.json.message.
+  # Telegram's Bot API, with Gatus's bot and chat. The `telegram-token` and `telegram-chat-id` keys of
+  # `argocd-notifications-secret` come from argocd/external-secrets/cluster.yaml.
+  service.webhook.telegram: |
+    url: https://api.telegram.org/bot$telegram-token/sendMessage?chat_id=$telegram-chat-id
+    headers:
+    - name: Content-Type
+      value: application/json
+
+  # Home Assistant reads trigger.json.title and trigger.json.message. Telegram reads text.
   template.app-upgraded: |
     webhook:
       homeass:
@@ -34,10 +43,10 @@ data:
           {"title": "{{.app.metadata.name}} updated", "message": "Applied and healthy: {{range $i, $e := .app.status.summary.images}}{{if $i}}, {{end}}{{regexReplaceAll "@sha256:[0-9a-f]+" $e ""}}{{end}}"}
   template.app-degraded: |
     webhook:
-      homeass:
+      telegram:
         method: POST
         body: |
-          {"title": "{{.app.metadata.name}} is not healthy", "message": "Degraded. After an upgrade, an app without data gets a revert pull request by itself; for the others revert the pull request and see RESTORE.md. {{.context.argocdUrl}}/applications/{{.app.metadata.name}}"}
+          {"text": "{{.app.metadata.name}} is not healthy\nDegraded. After an upgrade, an app without data gets a revert pull request by itself; for the others revert the pull request and see RESTORE.md. {{.context.argocdUrl}}/applications/{{.app.metadata.name}}"}
   # Asks GitHub to run the auto-revert workflow (.github/workflows/auto-revert.yml).
   template.app-revert-request: |
     webhook:
@@ -47,10 +56,10 @@ data:
           {"event_type": "argocd-degraded", "client_payload": {"app": "{{.app.metadata.name}}", "revision": "{{.app.status.operationState.syncResult.revision}}"}}
   template.app-sync-failed: |
     webhook:
-      homeass:
+      telegram:
         method: POST
         body: |
-          {"title": "{{.app.metadata.name}} sync failed", "message": {{.app.status.operationState.message | toJson}}}
+          {"text": {{ printf "%s sync failed\n%s" .app.metadata.name .app.status.operationState.message | trunc 3500 | toJson }}}
   template.app-waiting-for-sync: |
     webhook:
       homeass:
@@ -90,6 +99,9 @@ data:
       - homeass
       triggers:
       - on-upgraded
+      - on-waiting-for-sync
+    - recipients:
+      - telegram
+      triggers:
       - on-degraded
       - on-sync-failed
-      - on-waiting-for-sync

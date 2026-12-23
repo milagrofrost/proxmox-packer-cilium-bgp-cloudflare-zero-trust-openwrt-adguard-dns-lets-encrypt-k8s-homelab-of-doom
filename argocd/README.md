@@ -68,12 +68,17 @@ Single sign-on (`dex`) is switched off to save memory.
 
 ## Notifications
 
-Argo CD's notifications controller calls a Home Assistant webhook, and Home Assistant sends the message on to
-Telegram. You get a message when an app is **upgraded and healthy**, **not healthy**, **fails to sync**, or has a
-change **waiting for a manual Sync** (`homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`). The values in
-`argocd-notifications-secret` come from Google Secret Manager (`argocd-argocd-notifications-secret`), so change them
-there. The commands below are for making them the first time. The rules are in
-[install/notifications-cm.yaml](install/notifications-cm.yaml). Two things sit **outside this repo**:
+Argo CD's notifications controller sends messages to Telegram, by two routes:
+
+- **Directly**, when an app is **not healthy** or **fails to sync**. It uses Gatus's bot and chat (the `telegram`
+  secret in Google Secret Manager), and works when Home Assistant is down.
+- **Through a Home Assistant webhook**, when an app is **upgraded and healthy** or has a change **waiting for a
+  manual Sync** (`homeass`, `influxdb`, `mybibliotheca`, `mybibliotheca-db`).
+
+The values in `argocd-notifications-secret` come from Google Secret Manager, so change them there. The commands
+below are for making the Home Assistant ones the first time. The rules are in
+[install/notifications-cm.yaml](install/notifications-cm.yaml), which you apply by hand (see
+[Install or upgrade](#install-or-upgrade)). Two things for the second route sit **outside this repo**:
 
 1. **The Home Assistant automation.** Copy [notifications-homeass-automation.yaml](notifications-homeass-automation.yaml)
    into Home Assistant, with a new secret `WEBHOOK_ID` (`openssl rand -hex 24`) and your Telegram notify entity.
@@ -87,15 +92,13 @@ To check it, send a test notice (the first line is the template, then an app) an
 nothing arrives:
 
     kubectl -n argocd exec deploy/argocd-notifications-controller -- \
-      argocd admin notifications template notify app-degraded gatus --recipient homeass
+      argocd admin notifications template notify app-degraded gatus --recipient telegram
     kubectl -n argocd logs deploy/argocd-notifications-controller
 
 Things to know:
 
-- **If Home Assistant is down, no Argo CD message arrives**, including about Home Assistant. `homeass` waits for a manual Sync, so
-  you are there when it is upgraded. A later crash sends no Argo CD message, but
-  [Gatus](../7-all-the-apps/gatus.yaml) messages Telegram itself when a service stops answering, and the daily
-  health report still lists it.
+- **If Home Assistant is down, the upgraded and waiting-for-Sync messages are lost.** The unhealthy and sync-failed
+  ones still arrive.
 - Only a sync that finished in the last 30 minutes counts as an upgrade, so switching this on doesn't announce
   every app. After a restart of the controller, an app that is still unhealthy or waiting for Sync is announced again.
 - Keep the app list in `on-waiting-for-sync` in step with the manual list in [apps/apps.yaml](apps/apps.yaml).
