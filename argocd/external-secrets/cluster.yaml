@@ -97,6 +97,12 @@ spec:
   target: {name: argocd-notifications-secret, creationPolicy: Merge}
   dataFrom:
   - extract: {key: argocd-argocd-notifications-secret}
+  # Gatus's bot and chat, for the notices that go to Telegram directly.
+  data:
+  - secretKey: telegram-token
+    remoteRef: {key: telegram, property: token}
+  - secretKey: telegram-chat-id
+    remoteRef: {key: telegram, property: chat_id}
 ---
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
