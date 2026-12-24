@@ -27,6 +27,11 @@
 # is the end of the folder's URL in Drive). It names your machines, so it stays out of git:
 #       kubectl -n gdrive create configmap folders --from-file=folders.txt
 #
+# A computer that stops uploading to Drive does not fail a run: there is just nothing new to
+# copy. So the checker alerts when a folder named in WATCH_FOLDERS (on the checker, below;
+# names as in folders.txt, comma separated) has had no new or changed file for 14 days.
+# Name only computers in regular use.
+#
 # First run (a day and a half or more), with the CronJob still suspended:
 #   the "run now" button, or kubectl -n gdrive create job --from=cronjob/gdrive-sync first-run
 # When it has succeeded, set suspend: false below and apply again.
@@ -118,7 +123,7 @@ data:
                if (key == "scope" && val == "drive.readonly") ok = 1 }
       END { exit !ok }' "$WORK" || { echo "rclone.conf: remote gdrive must have scope = drive.readonly, refusing to run" >&2; exit 4; }
 
-    mkdir -p "$DATA/state/runs" "$DATA/state/complete/computers" "$DATA/current" "$DATA/computers" "$DATA/deleted"
+    mkdir -p "$DATA/state/runs" "$DATA/state/complete/computers" "$DATA/state/changed/computers" "$DATA/current" "$DATA/computers" "$DATA/deleted"
 
     # One sync at a time, however the Job was started. The lock goes when the pod does.
     exec 9>>"$DATA/state/lock"
@@ -162,6 +167,11 @@ data:
         --bwlimit 10M --transfers 8 \
         --max-delete 500 -v \
         --use-json-log --stats 1m </dev/null 2>&1 | tee "$log" || one=$?
+      # When this folder last brought in a new or changed file, for the checker. A folder
+      # seen for the first time starts counting from now.
+      if [ ! -f "$DATA/state/changed/$key" ] || grep -q '"msg":"Copied' "$log"; then
+        date +%s > "$DATA/state/changed/$key"
+      fi
       if [ "$one" = 0 ]; then
         : > "$DATA/state/complete/$key"
       elif [ "$rc" = 0 ]; then
@@ -330,6 +340,7 @@ data:
         except FileNotFoundError:
             names = []
         out["runs"] = [summarize(f"{root}/{n}") for n in names[:10]]
+        out["changed"] = {os.path.basename(p): read_int(p) for p in glob.glob(f"{DATA}/state/changed/computers/*")}
         good = next((n for n in names if read(f"{root}/{n}/exit") == "0"), None)
         out["last_success"] = read_int(f"{root}/{good}/end") if good else None
         sized = next((r for r in out["runs"] if r["size_current_kb"] is not None), None)
@@ -522,6 +533,8 @@ data:
     PENDING = 15 * 60
     STALLED = 6 * 3600
     REMIND = 24 * 3600
+    QUIET = 14 * 86400
+    WATCH = [n.strip() for n in os.environ.get("WATCH_FOLDERS", "").split(",") if n.strip()]
     DASHBOARD = "http://dashboard/api/status"
 
 
@@ -552,6 +565,14 @@ data:
                 state["last_success"] = max(status["last_success"], state.get("last_success") or 0)
         else:
             problems["disk"] = None
+
+        for name in WATCH:
+            changed = status.get("changed") if disk and disk["ok"] else None
+            if changed is None:
+                problems[f"quiet:{name}"] = None
+            elif changed.get(name) and now - changed[name] > QUIET:
+                problems[f"quiet:{name}"] = (f'Nothing new from "{name}" in {(now - changed[name]) // 86400} days. '
+                                             "Check that Google Drive on that computer is still uploading.")
 
         running = next((r for r in runs if r["result"] == "running"), None)
         progressing = False
@@ -616,7 +637,8 @@ data:
             if text and now - opened.get(key, 0) >= REMIND and send(text):
                 opened[key] = now
         for key in list(opened):
-            if key not in problems and send(f"Resolved: {LABELS[key]}."):
+            label = LABELS.get(key) or f'"{key.partition(":")[2]}" is no longer flagged as quiet'
+            if key not in problems and send(f"Resolved: {label}."):
                 del opened[key]
 
 
@@ -836,6 +858,7 @@ spec:
         command: [python, -B, -u, /code/checker.py]
         env:
         - {name: TZ, value: America/New_York}
+        - {name: WATCH_FOLDERS, value: My Computer}
         - name: TELEGRAM_TOKEN
           valueFrom: {secretKeyRef: {name: telegram, key: token, optional: true}}
         - name: TELEGRAM_CHAT_ID
