@@ -156,6 +156,7 @@ data:
         {
           "id": 1,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Signal (higher is better)",
           "datasource": {
             "type": "influxdb",
@@ -173,7 +174,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -192,6 +193,7 @@ data:
         {
           "id": 2,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Noise floor (lower is better)",
           "datasource": {
             "type": "influxdb",
@@ -209,7 +211,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -228,6 +230,7 @@ data:
         {
           "id": 3,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Link rate",
           "datasource": {
             "type": "influxdb",
@@ -245,7 +248,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -264,6 +267,7 @@ data:
         {
           "id": 4,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Capacity",
           "datasource": {
             "type": "influxdb",
@@ -281,7 +285,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -300,6 +304,7 @@ data:
         {
           "id": 5,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Traffic at the far radio",
           "datasource": {
             "type": "influxdb",
@@ -317,7 +322,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -336,6 +341,7 @@ data:
         {
           "id": 6,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Uptime (a drop means a reconnect or restart)",
           "datasource": {
             "type": "influxdb",
@@ -353,7 +359,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -372,6 +378,7 @@ data:
         {
           "id": 7,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Connected (1 = yes)",
           "datasource": {
             "type": "influxdb",
@@ -389,7 +396,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
@@ -408,6 +415,7 @@ data:
         {
           "id": 8,
           "type": "timeseries",
+          "interval": "1m",
           "title": "Signal per antenna",
           "datasource": {
             "type": "influxdb",
@@ -425,7 +433,7 @@ data:
               "displayName": "${__field.labels._field}",
               "custom": {
                 "spanNulls": false,
-                "showPoints": "never"
+                "showPoints": "auto"
               }
             },
             "overrides": []
