@@ -20,6 +20,7 @@ stateful_apps:
 - mybibliotheca
 - mybibliotheca-db
 - open-webui
+- unifi
 
 # Stop and ask when any of these is true, whatever level a rule gives.
 escalate_when:
