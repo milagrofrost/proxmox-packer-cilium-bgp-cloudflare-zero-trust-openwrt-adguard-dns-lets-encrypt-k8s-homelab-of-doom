@@ -49,8 +49,11 @@ spec:
   internalTrafficPolicy: Cluster
   ports:
   - {name: web, port: 80, targetPort: 8088}
-  - {name: https, port: 8443, targetPort: 8443}
-  - {name: inform, port: 8080, targetPort: 8080}
+  # appProtocol tells the catalog, and so Gatus, how to check these. Without it, every port of an app
+  # with a web page is taken for plain HTTP. The inform port redirects to the self-signed 8443, so it is
+  # only checked for a connection.
+  - {name: https, port: 8443, targetPort: 8443, appProtocol: https}
+  - {name: inform, port: 8080, targetPort: 8080, appProtocol: unifi-inform}
   - {name: stun, port: 3478, targetPort: 3478, protocol: UDP}
   - {name: discovery, port: 10001, targetPort: 10001, protocol: UDP}
   selector:
