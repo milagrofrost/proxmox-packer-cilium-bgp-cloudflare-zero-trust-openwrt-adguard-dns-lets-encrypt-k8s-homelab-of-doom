@@ -1,0 +1,332 @@
+# UniFi Network Application, to manage the UniFi switch in the barn, with its MongoDB.
+#
+# Data is on NFS in /nfsshare/apps/unifi: "config" (settings and the app's own backups) and "db" (MongoDB).
+# The "data" and "logs" folders beside them belong to the old controller and are left alone.
+# The main export is async, so a power cut can damage the database. If it does, empty "db" and restore
+# one of the backups in config/data/backup.
+#
+# The "app-env" Secret isn't kept in this repo. It comes from Google Secret Manager: unifi-app-env
+# Keys: MONGO_PASS, MONGO_INITDB_ROOT_PASSWORD (letters and numbers only). MongoDB reads them only
+# on its first start, with an empty "db".
+#
+# Devices report to http://10.10.100.80:8080/inform. Set that as "Inform Host" in the app's settings.
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: unifi
+  annotations:
+    catalog.frostbit.in/purpose: "Manages the UniFi switch in the barn"
+  name: unifi
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: unifi}
+  name: app-env
+  namespace: unifi
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: app-env, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: unifi-app-env}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    # Fixed, because devices remember the address they report to.
+    lbipam.cilium.io/ips: "10.10.100.80"
+  labels:
+    app: unifi
+    service-type: internal
+  name: service
+  namespace: unifi
+spec:
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ports:
+  - {name: web, port: 80, targetPort: 8088}
+  - {name: https, port: 8443, targetPort: 8443}
+  - {name: inform, port: 8080, targetPort: 8080}
+  - {name: stun, port: 3478, targetPort: 3478, protocol: UDP}
+  - {name: discovery, port: 10001, targetPort: 10001, protocol: UDP}
+  selector:
+    app: unifi
+  type: LoadBalancer
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  labels:
+    app: unifi
+  name: nfs-unifi
+spec:
+  accessModes:
+  - ReadWriteMany
+  capacity:
+    storage: 2000Gi
+  nfs:
+    path: /nfsshare/apps/unifi
+    server: 10.10.101.210
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app: unifi
+  name: nfs
+  namespace: unifi
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Mi
+  volumeName: nfs-unifi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels: {app: unifi}
+  name: mongo-init
+  namespace: unifi
+data:
+  # From the linuxserver/unifi-network-application instructions. Runs once, on an empty database.
+  init-mongo.sh: |
+    #!/bin/bash
+    if which mongosh > /dev/null 2>&1; then mongo_init_bin='mongosh'; else mongo_init_bin='mongo'; fi
+    "${mongo_init_bin}" <<EOF
+    use ${MONGO_AUTHSOURCE}
+    db.auth("${MONGO_INITDB_ROOT_USERNAME}", "${MONGO_INITDB_ROOT_PASSWORD}")
+    db.createUser({
+      user: "${MONGO_USER}",
+      pwd: "${MONGO_PASS}",
+      roles: [
+        "clusterMonitor",
+        { db: "${MONGO_DBNAME}", role: "dbOwner" },
+        { db: "${MONGO_DBNAME}_stat", role: "dbOwner" },
+        { db: "${MONGO_DBNAME}_audit", role: "dbOwner" },
+        { db: "${MONGO_DBNAME}_restore", role: "dbOwner" }
+      ]
+    })
+    EOF
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels: {app: unifi}
+  name: web-proxy
+  namespace: unifi
+data:
+  # The app serves only HTTPS, with its own certificate. This gives the Gateway plain HTTP.
+  default.conf: |
+    server {
+      listen 8088;
+      client_max_body_size 0;
+      location / {
+        proxy_pass https://127.0.0.1:8443;
+        proxy_ssl_verify off;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 1h;
+        proxy_buffering off;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: unifi
+  name: mongo
+  namespace: unifi
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: unifi-mongo
+  template:
+    metadata:
+      labels:
+        app: unifi-mongo
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: mongo
+        image: docker.io/library/mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+        env:
+        - {name: MONGO_INITDB_ROOT_USERNAME, value: root}
+        - {name: MONGO_USER, value: unifi}
+        - {name: MONGO_DBNAME, value: unifi}
+        - {name: MONGO_AUTHSOURCE, value: admin}
+        - name: MONGO_INITDB_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: app-env, key: MONGO_INITDB_ROOT_PASSWORD}
+        - name: MONGO_PASS
+          valueFrom:
+            secretKeyRef: {name: app-env, key: MONGO_PASS}
+        ports:
+        - {containerPort: 27017}
+        readinessProbe:
+          tcpSocket: {port: 27017}
+          periodSeconds: 10
+        resources:
+          requests: {cpu: 50m, memory: 256Mi}
+          limits: {memory: 1Gi}
+        volumeMounts:
+        - {name: persist, mountPath: /data/db, subPath: db}
+        - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+      - name: persist
+        persistentVolumeClaim:
+          claimName: nfs
+      - name: init
+        configMap: {name: mongo-init}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels: {app: unifi}
+  name: mongo
+  namespace: unifi
+spec:
+  selector: {app: unifi-mongo}
+  ports:
+  - {port: 27017, targetPort: 27017}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: unifi
+  name: deploy
+  namespace: unifi
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: unifi
+  template:
+    metadata:
+      labels:
+        app: unifi
+    spec:
+      containers:
+      - name: container
+        image: lscr.io/linuxserver/unifi-network-application:10.6.111-ls161@sha256:cddabd63d5a1a4f11f476e26e889b679b368131b968047a26d4b81cc3c513f91
+        env:
+        - {name: PUID, value: "1000"}
+        - {name: PGID, value: "1000"}
+        - {name: TZ, value: America/New_York}
+        - {name: MONGO_USER, value: unifi}
+        - {name: MONGO_HOST, value: mongo}
+        - {name: MONGO_PORT, value: "27017"}
+        - {name: MONGO_DBNAME, value: unifi}
+        - {name: MONGO_AUTHSOURCE, value: admin}
+        - {name: MEM_LIMIT, value: "1024"}
+        - name: MONGO_PASS
+          valueFrom:
+            secretKeyRef: {name: app-env, key: MONGO_PASS}
+        ports:
+        - {containerPort: 8443}
+        - {containerPort: 8080}
+        - {containerPort: 3478, protocol: UDP}
+        - {containerPort: 10001, protocol: UDP}
+        resources:
+          requests: {cpu: 100m, memory: 768Mi}
+          limits: {memory: 2Gi}
+        volumeMounts:
+        - {name: persist, mountPath: /config, subPath: config}
+      - name: web-proxy
+        image: docker.io/library/nginx:1.31.11@sha256:cacb487b866d9ff19a3c0080eff3cd5279eb9fdf7cb87a8d7b2a48670c558d05
+        ports:
+        - {containerPort: 8088}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 128Mi}
+        volumeMounts:
+        - {name: web-proxy, mountPath: /etc/nginx/conf.d, readOnly: true}
+      volumes:
+      - name: persist
+        persistentVolumeClaim:
+          claimName: nfs
+      - name: web-proxy
+        configMap: {name: web-proxy}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: unifi
+  name: gateway
+  namespace: unifi
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: unifi.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: unifi.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-unifi
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: unifi
+  name: route
+  namespace: unifi
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: unifi
+  rules:
+  - backendRefs:
+    - name: service
+      port: 80
+    matches: null
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: unifi
+  name: tunnel
+  namespace: unifi
+subjects:
+- name: gateway
+  spec:
+    fqdn: unifi.frostbit.in
+    target: http://cilium-gateway-gateway.unifi.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
+
