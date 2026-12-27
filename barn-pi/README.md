@@ -1,7 +1,7 @@
 # Barn Pi
 
-A Raspberry Pi 4 in the barn. It is a Tailscale subnet router for that network (`192.168.0.0/24`) and
-serves camera snapshots. It sits at `192.168.0.250`, and these files keep it reachable and patched.
+A Raspberry Pi 4 in the barn. It is a Tailscale subnet router for that network (advertised as `192.168.0.0/23`) and serves camera
+snapshots. It sits at `192.168.0.250`, and these files keep it reachable and patched.
 
 ## Quick start
 
@@ -29,7 +29,7 @@ See what the watcher did with `journalctl -t barn-watch`.
   and then.
 - **Key expiry.** Disable it for this machine in the Tailscale admin page, or it drops off the tailnet.
 - **Reaching it from home.** The home router advertises `10.10.100.0/23` and the Pi advertises
-  `192.168.0.0/24`, so machines at home reach it at `192.168.0.250`. While the Pi is plugged in at home,
+  `192.168.0.0/23`, so machines at home reach it at `192.168.0.250`. While the Pi is plugged in at home,
   its `10.10.101.x` address does not answer the home network: use the Tailscale one.
 - **Address.** The static address is in the NetworkManager profile `Wired connection 1`, gateway
   `192.168.0.1`. To work on the Pi on another network, add a second address there and remove it before
