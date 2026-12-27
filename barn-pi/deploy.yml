@@ -49,6 +49,11 @@
       ansible.builtin.command: tailscale set --accept-routes
       when: not (prefs.stdout | from_json).RouteAll
 
+    # A new route also has to be approved in the Tailscale admin page before anyone can use it.
+    - name: Advertise the barn network
+      ansible.builtin.command: tailscale set --advertise-routes=192.168.0.0/23
+      when: (prefs.stdout | from_json).AdvertiseRoutes != ['192.168.0.0/23']
+
     - name: Install the offline watcher
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/barn-watch.sh"
