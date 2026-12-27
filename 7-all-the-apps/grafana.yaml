@@ -1293,6 +1293,8 @@ spec:
             path: speedtest.json
           - key: radio-link.json
             path: radio-link.json
+          - key: barn-bluetooth.json
+            path: barn-bluetooth.json
 ---
 
 
