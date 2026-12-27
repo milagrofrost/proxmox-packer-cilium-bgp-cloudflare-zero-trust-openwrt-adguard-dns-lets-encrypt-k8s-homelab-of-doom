@@ -22,7 +22,7 @@ APPS = REPO / "7-all-the-apps"
 CHART_VALUES = APPS / "gateways-with-https-backends" / "values.yaml"
 APP_FILES = [*APPS.glob("*.yaml"), APPS / "randos" / "velero-ui" / "frontend.yaml"]
 # Published from somewhere else: another repo, or added by hand.
-EXTRA = ["screenhub.frostbit.in"]
+EXTRA = ["screenhub.frostbit.in", "aeromon.frostbit.in"]
 
 
 def hostnames():

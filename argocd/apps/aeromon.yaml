@@ -1,0 +1,27 @@
+# AeroMon. Its code and manifests live in their own repo (see 7-all-the-apps/aeromon/README.md).
+# Argo CD builds the kustomization there.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aeromon
+  namespace: argocd
+spec:
+  project: aeromon
+  source:
+    repoURL: https://github.com/milagrofrost/aeromon.git
+    targetRevision: main
+    path: .
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aeromon
+  ignoreDifferences:
+  - kind: Secret
+    jsonPointers:
+    - /data
+  syncPolicy:
+    # Merged changes apply by themselves. No pruning, since it has a volume with its history.
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+    - RespectIgnoreDifferences=true
