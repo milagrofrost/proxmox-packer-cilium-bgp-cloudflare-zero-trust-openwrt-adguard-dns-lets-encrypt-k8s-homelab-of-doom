@@ -20,6 +20,7 @@ ansible-playbook -i localhost, -c local barn-pi/deploy.yml
 | [`barn-watch.sh`](barn-watch.sh) | Offline 15 minutes: restarts Tailscale. 2 hours: restarts networking. 12 hours: reboots |
 | Hardware watchdog | Resets the board if it hangs |
 | [`camera-snapshots.sh`](camera-snapshots.sh) | Saves a picture from each camera every minute |
+| [`ble_watch.py`](ble_watch.py) | Records the Bluetooth devices nearby, and sends the record to the cluster |
 
 See what the watcher did with `journalctl -t barn-watch`.
 
@@ -40,3 +41,21 @@ See what the watcher did with `journalctl -t barn-watch`.
   nano /etc/barn-cameras.env    # two lines: CAMERA_USER='...' and CAMERA_PASSWORD='...'
   ```
 - **A camera that is not answering** is logged: `journalctl -t camera-snapshots`.
+
+## Bluetooth record
+
+Which Bluetooth devices were near the barn, and when. After the first deploy, make its token from the PC
+with `./barn-pi/set-token.ps1`. Look at it in Grafana, dashboard **Barn Bluetooth**; export a table from
+there as CSV to keep as evidence.
+
+- One row a minute for each device heard (address, name, maker code, signal) and one saying the watcher
+  ran, so a quiet night differs from a dead one.
+- Rows wait in `/var/lib/ble-watch/queue.db` and are deleted only when InfluxDB has accepted them. With no
+  connection they are kept 45 days (up to 2 GB), then the oldest go.
+- In the cluster they are in InfluxDB's `speedtest` bucket, which keeps everything.
+- The Pi has no hardware clock. Rows written before it got the time are corrected afterwards; any that
+  couldn't be are marked `clock_ok=0`.
+- It shows a device's address and signal strength at a time, **not a person**. Phones change their address
+  every few minutes and can be silent while locked. No record doesn't mean nobody was there.
+
+Logs: `journalctl -u ble-watch`.
