@@ -168,6 +168,13 @@ data:
       interval: 1m
       conditions: ["[CONNECTED] == true"]
       alerts: [{type: telegram}]
+    # The camper TV (a Roku on Wi-Fi, checked on its control port). It can drop off the
+    # network when switched off, so red just means off: no alerts, or every evening would message.
+    - name: Camper TV
+      group: Barn
+      url: tcp://192.168.0.112:8060
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
 ---
 apiVersion: v1
 kind: ConfigMap
