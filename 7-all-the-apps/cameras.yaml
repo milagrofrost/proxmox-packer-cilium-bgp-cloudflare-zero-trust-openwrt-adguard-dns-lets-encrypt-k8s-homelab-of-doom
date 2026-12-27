@@ -1,0 +1,307 @@
+# cameras: the barn's four cameras as one 2x2 live stream, for a TV or a browser.
+#
+# TV (through Screen Hub, /api/show): {"tv": "tcl65", "video": "http://10.10.100.81/grid.m3u8"}
+# Browser: https://cameras.frostbit.in, behind the Cloudflare Access sign-in. It must stay behind it.
+# On the home network and the barn network the stream has no password.
+#
+# ffmpeg runs only while somebody watches. It then pulls each camera's low-resolution substream from
+# the barn, over the router's Tailscale route and the barn Pi.
+#
+# The "login" Secret comes from Google Secret Manager: cameras-login {"username": ..., "password": ...}.
+# After it changes: kubectl -n cameras rollout restart deploy/deploy
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: cameras
+  annotations:
+    catalog.frostbit.in/purpose: "Shows the four barn cameras as one live picture."
+  name: cameras
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: cameras}
+  name: login
+  namespace: cameras
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: login, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: cameras-login}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels: {app: cameras}
+  name: script
+  namespace: cameras
+data:
+  grid.py: |
+    """The barn's four cameras as one 2x2 live stream (HLS). ffmpeg runs only while somebody is watching."""
+    import os
+    import re
+    import signal
+    import subprocess
+    import sys
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+    from urllib.parse import quote
+
+    CAMERAS = os.environ.get("CAMERAS", "192.168.0.211,192.168.0.212,192.168.0.213,192.168.0.214").split(",")
+    DIRECTORY = Path(os.environ.get("RUNTIME_DIRECTORY", "/tmp/cameras-grid"))
+    PORT = int(os.environ.get("PORT", "8090"))
+    IDLE = 60
+    CELL = "640:360"
+    lock = threading.Lock()
+    process = None
+    last_request = 0.0
+
+
+    def inputs():
+        if os.environ.get("TEST_PATTERN"):  # no cameras needed, to try the Pi and the TV
+            return ["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10"] * 4
+        login = "%s:%s" % (quote(os.environ["CAM_USER"], safe=""), quote(os.environ["CAM_PASS"], safe=""))
+        arguments = []
+        for camera in CAMERAS:
+            # subtype=1 is the camera's low-resolution substream. timeout is in microseconds.
+            arguments += ["-rtsp_transport", "tcp", "-timeout", "10000000", "-i",
+                          "rtsp://%s@%s:554/cam/realmonitor?channel=1&subtype=1" % (login, camera)]
+        return arguments
+
+
+    def command():
+        cells = "".join(
+            "[%d:v]fps=10,scale=%s:force_original_aspect_ratio=decrease,pad=%s:-1:-1,setsar=1[c%d];" % (n, CELL, CELL, n)
+            for n in range(4))
+        grid = "[c0][c1][c2][c3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,format=yuv420p[grid]"
+        return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *inputs(),
+                "-filter_complex", cells + grid, "-map", "[grid]",
+                "-c:v", "libx264", "-preset", "veryfast", "-b:v", "2M", "-maxrate", "2500k", "-bufsize", "4M",
+                "-g", "20", "-keyint_min", "20", "-sc_threshold", "0",
+                "-f", "hls", "-hls_time", "2", "-hls_list_size", "5", "-hls_flags", "delete_segments",
+                str(DIRECTORY / "grid.m3u8")]
+
+
+    def clear():
+        for path in DIRECTORY.glob("grid*"):
+            path.unlink(missing_ok=True)
+
+
+    def redact(text):
+        """ffmpeg names the address it failed on, and that address holds the camera password."""
+        return re.sub(r"rtsp://[^ ]*@", "rtsp://***@", text)
+
+
+    def log(running):
+        for text in running.stderr:
+            print(redact(text.rstrip()), file=sys.stderr, flush=True)
+
+
+    def watch():
+        """Start ffmpeg if it isn't running (also after it failed, for example when a camera dropped)."""
+        global process, last_request
+        with lock:
+            last_request = time.time()
+            if process is None or process.poll() is not None:
+                clear()
+                process = subprocess.Popen(command(), stderr=subprocess.PIPE, text=True, errors="replace")
+                threading.Thread(target=log, args=(process,), daemon=True).start()
+
+
+    def stop_when_idle():
+        global process
+        while True:
+            time.sleep(5)
+            with lock:
+                if process and time.time() - last_request > IDLE:
+                    process.terminate()
+                    try:
+                        process.wait(10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    process = None
+                    clear()
+
+
+    PAGE = (b'<!doctype html><meta name=viewport content="width=device-width"><title>Barn cameras</title>'
+            b'<body style="margin:0;background:#000"><video src=grid.m3u8 controls autoplay muted playsinline '
+            b'style="width:100%;height:100vh"></video>')
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            name = self.path.split("?")[0].lstrip("/")
+            if name == "health":  # for the readiness probe: must not start ffmpeg
+                return self.reply(b"ok", "text/plain")
+            if name == "":
+                return self.reply(PAGE, "text/html")
+            if not re.fullmatch(r"grid\.m3u8|grid\d+\.ts", name):
+                return self.send_error(404)
+            watch()
+            path = DIRECTORY / name
+            for _ in range(100):  # the first playlist takes a few seconds to appear
+                if path.exists() or not name.endswith(".m3u8"):
+                    break
+                time.sleep(0.2)
+            try:
+                body = path.read_bytes()
+            except FileNotFoundError:
+                return self.send_error(503 if name.endswith(".m3u8") else 404)
+            self.reply(body, "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t")
+
+        def reply(self, body, kind):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+
+    if __name__ == "__main__":
+        DIRECTORY.mkdir(parents=True, exist_ok=True)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # as the only process, it would ignore it
+        threading.Thread(target=stop_when_idle, daemon=True).start()
+        print("serving on port %d" % PORT, file=sys.stderr, flush=True)
+        ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels: {app: cameras}
+  name: deploy
+  namespace: cameras
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: cameras}
+  template:
+    metadata:
+      labels: {app: cameras}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000}
+      containers:
+      - name: grid
+        # Same image as Home Assistant: it already has Python and ffmpeg.
+        image: docker.io/homeassistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
+        command: ["python3", "-u", "/app/grid.py"]
+        env:
+        - {name: PORT, value: "8090"}
+        - {name: RUNTIME_DIRECTORY, value: /stream}
+        - name: CAM_USER
+          valueFrom: {secretKeyRef: {name: login, key: username}}
+        - name: CAM_PASS
+          valueFrom: {secretKeyRef: {name: login, key: password}}
+        ports:
+        - {containerPort: 8090}
+        readinessProbe:
+          httpGet: {path: /health, port: 8090}
+        resources:
+          requests: {cpu: 20m, memory: 64Mi}
+          limits: {cpu: "3", memory: 1Gi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: script, mountPath: /app, readOnly: true}
+        - {name: stream, mountPath: /stream}
+      volumes:
+      - name: script
+        configMap: {name: script}
+      - name: stream
+        emptyDir: {medium: Memory, sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    # Fixed, so the TV's link keeps working.
+    lbipam.cilium.io/ips: "10.10.100.81"
+  labels:
+    app: cameras
+    service-type: internal
+  name: service
+  namespace: cameras
+spec:
+  selector: {app: cameras}
+  type: LoadBalancer
+  ports:
+  - {name: web, port: 80, targetPort: 8090}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: cameras
+  name: gateway
+  namespace: cameras
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: cameras.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: cameras.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-cameras
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: cameras
+  name: route
+  namespace: cameras
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: cameras
+  rules:
+  - backendRefs:
+    - name: service
+      port: 80
+    matches: null
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: cameras
+  name: tunnel
+  namespace: cameras
+subjects:
+- name: gateway
+  spec:
+    fqdn: cameras.frostbit.in
+    target: http://cilium-gateway-gateway.cameras.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
