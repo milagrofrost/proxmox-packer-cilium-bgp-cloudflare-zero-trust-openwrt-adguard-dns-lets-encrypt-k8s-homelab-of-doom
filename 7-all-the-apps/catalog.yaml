@@ -183,6 +183,8 @@ data:
         if port.get("appProtocol"):
             name = port["appProtocol"].upper()
             return name, routed or name in ("HTTP", "HTTPS")
+        if transport != "TCP" and routed:
+            return transport, False  # a route never reaches a UDP port
         if routed:
             # A route can only reach a plain HTTP backend.
             return "HTTP", True
