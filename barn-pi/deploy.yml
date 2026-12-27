@@ -103,6 +103,14 @@
         name: python3-bleak
         state: present
 
+    - name: An account for the Bluetooth watcher
+      ansible.builtin.user:
+        name: blewatch
+        system: true
+        groups: bluetooth
+        shell: /usr/sbin/nologin
+        create_home: false
+
     - name: Install the Bluetooth watcher
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/ble_watch.py"
@@ -127,6 +135,17 @@
         enabled: true
         state: "{{ 'restarted' if ble_script is changed or ble_unit is changed else 'started' }}"
         daemon_reload: true
+      when: not ansible_check_mode
+
+    # Starting is not the same as staying up: a crashing watcher must not look like a good deploy.
+    - name: Give the watcher time to fail
+      ansible.builtin.pause:
+        seconds: 20
+      when: not ansible_check_mode
+
+    - name: Check the watcher is still running
+      ansible.builtin.command: systemctl is-active ble-watch
+      changed_when: false
       when: not ansible_check_mode
 
     - name: Folder for systemd settings

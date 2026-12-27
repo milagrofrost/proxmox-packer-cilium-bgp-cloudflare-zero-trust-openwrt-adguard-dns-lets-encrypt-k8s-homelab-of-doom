@@ -7,8 +7,9 @@ Wants=bluetooth.service
 ExecStart=/usr/bin/python3 -u /usr/local/sbin/ble_watch.py
 # Holds INFLUX_TOKEN. Not in the repo; without it the scanner records and sends nothing.
 EnvironmentFile=-/etc/ble-watch.env
-DynamicUser=yes
-SupplementaryGroups=bluetooth
+# A real account (made by the playbook). The Pi's D-Bus drops a DynamicUser= one: it has no name it can
+# look up without libnss-systemd, so the scanner could never reach Bluetooth.
+User=blewatch
 StateDirectory=ble-watch
 Restart=always
 RestartSec=30
