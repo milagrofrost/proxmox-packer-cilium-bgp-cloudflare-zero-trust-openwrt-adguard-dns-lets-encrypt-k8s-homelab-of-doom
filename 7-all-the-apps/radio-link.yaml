@@ -1,0 +1,188 @@
+# radio-link: every 30 seconds, reads the NanoBeam link's signal and speeds into InfluxDB, for Grafana.
+#
+# Only the radio at 192.168.0.12 is asked. It also reports the far radio (.11) as it hears it over the link.
+# The barn network is reached through the router's Tailscale route and the barn Pi, so a gap in the graphs
+# can mean the Pi or Tailscale was down, not only the link.
+#
+# Two Secrets, both from Google Secret Manager (see argocd/external-secrets):
+#   radio-link-radio        {"username": ..., "password": ...}  a READ-ONLY account on the .12 radio
+#   radio-link-influx-write {"token": ...}                      write-only, for the speedtest bucket
+#
+# The readings are the "radio_link" measurement. The dashboard is radio-link.json in grafana.yaml.
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: radio-link
+  annotations:
+    catalog.frostbit.in/purpose: "Records the barn radio link's signal and speed for Grafana."
+  name: radio-link
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: radio-link}
+  name: radio
+  namespace: radio-link
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: radio, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: radio-link-radio}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: radio-link}
+  name: influx-write
+  namespace: radio-link
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: influx-write, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: radio-link-influx-write}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels: {app: radio-link}
+  name: script
+  namespace: radio-link
+data:
+  collect.py: |
+    import http.cookiejar, json, os, ssl, sys, time, urllib.parse, urllib.request
+
+    RADIO = os.environ.get("RADIO_URL", "https://192.168.0.12")
+    INFLUX = os.environ.get("INFLUX_URL", "http://service.influxdb.svc.cluster.local:8086")
+    EVERY = int(os.environ.get("EVERY_SECONDS", "30"))
+
+
+    def line(status, when):
+        """One point for the link, from the radio's status. The far end is what that radio reports over the link."""
+        stations = status.get("wireless", {}).get("sta") or []
+        if not stations:
+            return "radio_link connected=0i %d" % when
+        sta = stations[0]
+        air = sta.get("airmax") or {}
+        far = sta.get("remote") or {}
+        host = status.get("host") or {}
+        chains = sta.get("chainrssi") or []
+        ether = [port for port in far.get("ethlist") or [] if port.get("plugged")]
+        values = {
+            "signal_dbm": sta.get("signal"),
+            "noise_dbm": sta.get("noisefloor"),
+            "chain0_rssi": chains[0] if len(chains) > 0 else None,
+            "chain1_rssi": chains[1] if len(chains) > 1 else None,
+            "cinr_db": (air.get("rx") or {}).get("cinr"),
+            "tx_rate_mbps": sta.get("tx"),
+            "rx_rate_mbps": sta.get("rx"),
+            "down_capacity_kbps": air.get("dl_capacity"),
+            "up_capacity_kbps": air.get("ul_capacity"),
+            "link_uptime_s": sta.get("uptime"),
+            "far_signal_dbm": far.get("signal"),
+            "far_noise_dbm": far.get("noisefloor"),
+            "far_uptime_s": far.get("uptime"),
+            "far_tx_kbps": far.get("tx_throughput"),
+            "far_rx_kbps": far.get("rx_throughput"),
+            "far_cpu_percent": far.get("cpuload"),
+            "far_cable_mbps": max((port.get("speed", 0) for port in ether), default=None),
+            "uptime_s": host.get("uptime"),
+            "cpu_percent": host.get("cpuload"),
+        }
+        fields = ["connected=1i"]
+        fields += ["%s=%s" % (name, float(value)) for name, value in values.items() if isinstance(value, (int, float))]
+        return "radio_link %s %d" % (",".join(fields), when)
+
+
+    class Radio:
+        """Signs in to the radio's web page once, and again when it stops accepting the session."""
+
+        def __init__(self):
+            context = ssl._create_unverified_context()  # the radio's certificate is its own
+            self.opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=context),
+                urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            self.signed_in = False
+
+        def sign_in(self):
+            form = urllib.parse.urlencode({"username": os.environ["RADIO_USERNAME"],
+                                           "password": os.environ["RADIO_PASSWORD"]}).encode()
+            self.opener.open(RADIO + "/api/auth", data=form, timeout=15).read()
+            self.signed_in = True
+
+        def status(self):
+            if not self.signed_in:
+                self.sign_in()
+            try:
+                with self.opener.open(RADIO + "/status.cgi", timeout=15) as response:
+                    return json.load(response)
+            except Exception:
+                self.signed_in = False
+                raise
+
+
+    def write(point):
+        request = urllib.request.Request(
+            INFLUX + "/api/v2/write?org=homelab&bucket=speedtest&precision=s", data=point.encode(),
+            headers={"Authorization": "Token " + os.environ["INFLUX_TOKEN"]})
+        urllib.request.urlopen(request, timeout=15).close()
+
+
+    def main():
+        radio = Radio()
+        while True:
+            # An unreadable radio leaves a gap in the graphs, which is itself worth seeing.
+            try:
+                write(line(radio.status(), int(time.time())))
+            except Exception as error:
+                print("skipped a reading:", error, file=sys.stderr, flush=True)
+            time.sleep(EVERY)
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels: {app: radio-link}
+  name: deploy
+  namespace: radio-link
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: radio-link}
+  template:
+    metadata:
+      labels: {app: radio-link}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000}
+      containers:
+      - name: collect
+        image: docker.io/library/python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+        command: ["python3", "/app/collect.py"]
+        env:
+        - name: RADIO_USERNAME
+          valueFrom: {secretKeyRef: {name: radio, key: username}}
+        - name: RADIO_PASSWORD
+          valueFrom: {secretKeyRef: {name: radio, key: password}}
+        - name: INFLUX_TOKEN
+          valueFrom: {secretKeyRef: {name: influx-write, key: token}}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 128Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: script, mountPath: /app, readOnly: true}
+      volumes:
+      - name: script
+        configMap: {name: script}
