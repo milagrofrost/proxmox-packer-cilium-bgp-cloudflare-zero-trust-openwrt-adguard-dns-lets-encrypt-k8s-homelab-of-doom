@@ -221,6 +221,11 @@ spec:
       labels:
         app: unifi
     spec:
+      initContainers:
+      # The app gives up for good if the database isn't answering when it starts.
+      - name: wait-for-mongo
+        image: docker.io/library/mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+        command: ["bash", "-c", "until (exec 3<>/dev/tcp/mongo/27017) 2>/dev/null; do sleep 3; done"]
       containers:
       - name: container
         image: lscr.io/linuxserver/unifi-network-application:10.6.111-ls161@sha256:cddabd63d5a1a4f11f476e26e889b679b368131b968047a26d4b81cc3c513f91
