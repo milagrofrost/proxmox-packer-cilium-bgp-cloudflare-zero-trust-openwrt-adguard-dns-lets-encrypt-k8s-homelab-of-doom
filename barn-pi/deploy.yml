@@ -97,6 +97,38 @@
         group: root
         mode: "0644"
 
+    # The Bluetooth record. Its InfluxDB token is made by hand, once (see README.md).
+    - name: Install the Bluetooth library
+      ansible.builtin.apt:
+        name: python3-bleak
+        state: present
+
+    - name: Install the Bluetooth watcher
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/ble_watch.py"
+        dest: /usr/local/sbin/ble_watch.py
+        owner: root
+        group: root
+        mode: "0755"
+      register: ble_script
+
+    - name: Install its service
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/ble-watch.service"
+        dest: /etc/systemd/system/ble-watch.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: ble_unit
+
+    - name: Run it now and at every start
+      ansible.builtin.systemd:
+        name: ble-watch
+        enabled: true
+        state: "{{ 'restarted' if ble_script is changed or ble_unit is changed else 'started' }}"
+        daemon_reload: true
+      when: not ansible_check_mode
+
     - name: Folder for systemd settings
       ansible.builtin.file:
         path: /etc/systemd/system.conf.d

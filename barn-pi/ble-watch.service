@@ -1,0 +1,21 @@
+[Unit]
+Description=Record Bluetooth devices near the barn (ble_watch.py)
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/bin/python3 -u /usr/local/sbin/ble_watch.py
+# Holds INFLUX_TOKEN. Not in the repo; without it the scanner records and sends nothing.
+EnvironmentFile=-/etc/ble-watch.env
+DynamicUser=yes
+SupplementaryGroups=bluetooth
+StateDirectory=ble-watch
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

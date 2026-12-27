@@ -17,6 +17,7 @@ straight after; the nightly check below notices when you forget.
 | Backups and watchers | Raspberry Pi | [pi](pi) | Ansible playbook | same |
 | Weekly image clean-up | The 3 Kubernetes nodes | [k8s-nodes](k8s-nodes) | Ansible playbook | Semaphore: nightly dry run |
 | Database copies | Control plane (k8s-m1) | [k8s-m1](k8s-m1) | Ansible playbook | Semaphore: nightly dry run; the daily backup check reads its status file |
+| Barn Pi set-up and Bluetooth record | Barn Pi | [barn-pi](barn-pi) | Ansible playbook | |
 | Semaphore itself | Raspberry Pi | [semaphore](semaphore) | `install.sh`, once | its backup is checked daily |
 
 ## By hand, or with Semaphore
