@@ -11,9 +11,10 @@ metadata:
 spec:
   sourceRepos:
   - https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom.git
-  # Any namespace but those of the cluster's own parts, and Screen Hub's.
+  # Any namespace but those of the cluster's own parts, and of apps from their own repos.
   destinations:
   - {server: https://kubernetes.default.svc, namespace: '*'}
+  - {server: https://kubernetes.default.svc, namespace: '!aeromon'}
   - {server: https://kubernetes.default.svc, namespace: '!argocd'}
   - {server: https://kubernetes.default.svc, namespace: '!cert-manager'}
   - {server: https://kubernetes.default.svc, namespace: '!cilium-secrets'}
@@ -36,6 +37,7 @@ spec:
   - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding, name: flyingk8s-metrics-rolebinding}
   # Nor may an app redefine one of those namespaces.
   clusterResourceBlacklist:
+  - {group: '', kind: Namespace, name: aeromon}
   - {group: '', kind: Namespace, name: argocd}
   - {group: '', kind: Namespace, name: cert-manager}
   - {group: '', kind: Namespace, name: cilium-secrets}
@@ -68,6 +70,27 @@ spec:
   - {server: https://kubernetes.default.svc, namespace: screenhub}
   clusterResourceWhitelist:
   - {group: '', kind: Namespace, name: screenhub}
+  namespaceResourceBlacklist:
+  - {group: external-secrets.io, kind: SecretStore}
+  - {group: external-secrets.io, kind: PushSecret}
+  - {group: generators.external-secrets.io, kind: '*'}
+---
+# AeroMon's manifests come from its own repo: its own namespace and its one volume.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: aeromon
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  sourceRepos:
+  - https://github.com/milagrofrost/aeromon.git
+  destinations:
+  - {server: https://kubernetes.default.svc, namespace: aeromon}
+  clusterResourceWhitelist:
+  - {group: '', kind: Namespace, name: aeromon}
+  - {group: '', kind: PersistentVolume, name: nfs-aeromon}
   namespaceResourceBlacklist:
   - {group: external-secrets.io, kind: SecretStore}
   - {group: external-secrets.io, kind: PushSecret}

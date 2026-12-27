@@ -16,7 +16,7 @@ Renovate opens a pull request, a person merges it, Argo CD applies it.
 - **Secrets in the repo are placeholders.** `Secret` data is ignored, with
   `RespectIgnoreDifferences=true`. Any other placeholder (`claim-…`, `xxxx`) needs its own entry in
   `ignoreDifferences` before the app is synced.
-- **Apps are fenced in.** The `apps` and `screenhub` projects ([apps/projects.yaml](apps/projects.yaml))
+- **Apps are fenced in.** The `apps`, `screenhub` and `aeromon` projects ([apps/projects.yaml](apps/projects.yaml))
   keep apps out of the cluster's own namespaces and allow few cluster-wide objects.
   [apps/guards.yaml](apps/guards.yaml) lets an `ExternalSecret` ask only for `<namespace>-<its name>`.
   This limits a bad file in `7-all-the-apps`. It does not stop someone who can merge to `main`, who can
