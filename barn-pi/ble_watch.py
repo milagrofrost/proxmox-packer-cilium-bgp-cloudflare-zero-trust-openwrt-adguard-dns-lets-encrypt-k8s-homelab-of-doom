@@ -141,11 +141,11 @@ def post(body):
     urllib.request.urlopen(request, timeout=30).close()
 
 
-def send(queue, rows, post=post):
+def send(queue, rows, post=post, to_line=line):
     """Send rows and delete them once accepted. A row InfluxDB will never accept is set aside, so it
     can't hold up the ones behind it. Anything else (no network, bad token) raises and keeps all."""
     try:
-        post("\n".join(line(ts, ok, data) for _, ts, ok, data in rows))
+        post("\n".join(to_line(ts, ok, data) for _, ts, ok, data in rows))
     except urllib.error.HTTPError as error:
         if error.code not in (400, 422):
             raise
@@ -153,8 +153,8 @@ def send(queue, rows, post=post):
             queue.reject(rows[0], "HTTP %d" % error.code)
             return
         half = len(rows) // 2
-        send(queue, rows[:half], post)
-        send(queue, rows[half:], post)
+        send(queue, rows[:half], post, to_line)
+        send(queue, rows[half:], post, to_line)
         return
     queue.delete([r[0] for r in rows])
 
@@ -194,7 +194,7 @@ class Minute:
         return rows + [{"kind": "scanner", "devices": len(rows)}]
 
 
-def upload_forever(queue):
+def upload_forever(queue, to_line=line):
     failing = False
     while True:
         try:
@@ -202,7 +202,7 @@ def upload_forever(queue):
                 rows = queue.oldest(BATCH)
                 if not rows:
                     break
-                send(queue, rows)
+                send(queue, rows, to_line=to_line)
                 if failing:
                     print("sending again; %d rows waiting" % queue.count(), flush=True)
                     failing = False

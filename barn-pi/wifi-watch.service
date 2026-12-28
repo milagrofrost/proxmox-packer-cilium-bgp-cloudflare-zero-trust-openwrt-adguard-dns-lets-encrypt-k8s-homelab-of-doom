@@ -1,0 +1,23 @@
+[Unit]
+Description=Record WiFi devices looking for a network near the barn (wifi_watch.py)
+
+[Service]
+# As root ("+"): the Pi keeps WiFi switched off, so the USB adapter has to be unblocked first.
+ExecStartPre=+/usr/bin/python3 /usr/local/sbin/wifi_watch.py unblock
+ExecStart=/usr/bin/python3 -u /usr/local/sbin/wifi_watch.py
+# The same write-only INFLUX_TOKEN as the Bluetooth watcher's.
+EnvironmentFile=-/etc/ble-watch.env
+# The watchers' account, plus only the rights to set the adapter up and listen on it.
+User=blewatch
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+StateDirectory=wifi-watch
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
