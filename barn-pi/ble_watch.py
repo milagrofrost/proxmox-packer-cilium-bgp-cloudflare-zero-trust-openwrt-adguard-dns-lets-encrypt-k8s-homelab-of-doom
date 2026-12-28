@@ -34,6 +34,10 @@ def clock_synced():
     return os.path.exists(SYNC_FLAG)
 
 
+# A quiet barn goes half an hour with nothing to hear, so only hours of silence count as a stuck radio.
+QUIET_MINUTES = 6 * 60
+
+
 def boot_id():
     try:
         with open("/proc/sys/kernel/random/boot_id") as f:
@@ -235,8 +239,8 @@ async def scan(queue):
                 if dropped:
                     print("dropped %d unsent rows (too old or queue full)" % dropped, flush=True)
                 quiet = quiet + 1 if len(rows) == 1 else 0
-                if quiet >= 30:
-                    raise RuntimeError("nothing heard for 30 minutes; restarting the scanner")
+                if quiet >= QUIET_MINUTES:
+                    raise RuntimeError(f"nothing heard for {QUIET_MINUTES // 60} hours; restarting the scanner")
 
 
 def main():
