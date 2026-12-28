@@ -137,14 +137,63 @@
         daemon_reload: true
       when: not ansible_check_mode
 
+    # The WiFi record, with a USB adapter in monitor mode. It uses the Bluetooth watcher's account, token
+    # and storage code, so it comes after it.
+    - name: Install the WiFi tools
+      ansible.builtin.apt:
+        name: [iw, rfkill]
+        state: present
+
+    - name: Keep NetworkManager off the USB adapter
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/wifi-watch.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [keyfile]
+          unmanaged-devices=driver:rtw_8822bu
+      register: wifi_nm
+
+    - name: Tell NetworkManager
+      ansible.builtin.command: nmcli general reload
+      when: wifi_nm is changed
+
+    - name: Install the WiFi watcher
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/wifi_watch.py"
+        dest: /usr/local/sbin/wifi_watch.py
+        owner: root
+        group: root
+        mode: "0755"
+      register: wifi_script
+
+    - name: Install its service
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/wifi-watch.service"
+        dest: /etc/systemd/system/wifi-watch.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: wifi_unit
+
+    - name: Run it now and at every start
+      ansible.builtin.systemd:
+        name: wifi-watch
+        enabled: true
+        state: "{{ 'restarted' if wifi_script is changed or wifi_unit is changed or ble_script is changed else 'started' }}"
+        daemon_reload: true
+      when: not ansible_check_mode
+
     # Starting is not the same as staying up: a crashing watcher must not look like a good deploy.
-    - name: Give the watcher time to fail
+    - name: Give the watchers time to fail
       ansible.builtin.pause:
         seconds: 20
       when: not ansible_check_mode
 
-    - name: Check the watcher is still running
-      ansible.builtin.command: systemctl is-active ble-watch
+    - name: Check the watchers are still running
+      ansible.builtin.command: "systemctl is-active {{ item }}"
+      loop: [ble-watch, wifi-watch]
       changed_when: false
       when: not ansible_check_mode
 

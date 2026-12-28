@@ -136,6 +136,110 @@ data:
       allowUiUpdates: false
       options:
         path: /var/lib/grafana-dashboards
+  barn-wifi.json: |
+    {
+      "uid": "barn-wifi",
+      "title": "Barn WiFi",
+      "time": {
+        "from": "now-24h",
+        "to": "now"
+      },
+      "refresh": "1m",
+      "schemaVersion": 39,
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Devices looking for WiFi each minute (a gap means the watcher sent nothing)",
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"wifi_scanner\" and r._field == \"devices\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: true)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "min": 0,
+              "custom": {
+                "spanNulls": false
+              }
+            }
+          }
+        },
+        {
+          "id": 2,
+          "type": "table",
+          "title": "Devices heard in this time range",
+          "gridPos": {
+            "h": 12,
+            "w": 24,
+            "x": 0,
+            "y": 7
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"wifi_seen\" and (r._field == \"rssi_max\" or r._field == \"count\" or r._field == \"asked_for\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"mac\", \"type\"])\n  |> reduce(identity: {first: 2100-01-01T00:00:00Z, last: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200, asked_for: \"\"},\n       fn: (r, accumulator) => ({\n         first: if r._time < accumulator.first then r._time else accumulator.first,\n         last: if r._time > accumulator.last then r._time else accumulator.last,\n         minutes: accumulator.minutes + 1,\n         strongest: if exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest,\n         asked_for: if exists r.asked_for then r.asked_for else accumulator.asked_for}))\n  |> group()\n  |> sort(columns: [\"last\"], desc: true)",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Strongest signal per device (nearer is higher)",
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 19
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"wifi_seen\" and r._field == \"rssi_max\")\n  |> group(columns: [\"mac\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dBm",
+              "custom": {
+                "drawStyle": "points"
+              }
+            }
+          }
+        }
+      ]
+    }
   barn-bluetooth.json: |
     {
       "uid": "barn-bluetooth",
@@ -1295,6 +1399,8 @@ spec:
             path: radio-link.json
           - key: barn-bluetooth.json
             path: barn-bluetooth.json
+          - key: barn-wifi.json
+            path: barn-wifi.json
 ---
 
 

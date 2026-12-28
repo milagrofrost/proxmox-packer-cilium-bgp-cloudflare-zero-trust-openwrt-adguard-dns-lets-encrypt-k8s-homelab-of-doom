@@ -21,6 +21,7 @@ ansible-playbook -i localhost, -c local barn-pi/deploy.yml
 | Hardware watchdog | Resets the board if it hangs |
 | [`camera-snapshots.sh`](camera-snapshots.sh) | Saves a picture from each camera every minute |
 | [`ble_watch.py`](ble_watch.py) | Records the Bluetooth devices nearby, and sends the record to the cluster |
+| [`wifi_watch.py`](wifi_watch.py) | The same for WiFi devices, with a USB adapter |
 
 See what the watcher did with `journalctl -t barn-watch`.
 
@@ -59,3 +60,19 @@ there as CSV to keep as evidence.
   every few minutes and can be silent while locked. No record doesn't mean nobody was there.
 
 Logs: `journalctl -u ble-watch`.
+
+## WiFi record
+
+Which WiFi devices were near the barn looking for a network. Needs a USB adapter that can listen in
+monitor mode (a TP-Link Archer T4U v3 is what's there). Keep it in a black USB 2 port: in a blue one it
+can drown out the Pi's Bluetooth. Look at it in Grafana, dashboard **Barn WiFi**.
+
+- One row a minute for each device heard asking: address, signal, and the network names it asked for.
+  Nothing else that is overheard is kept.
+- Stored, corrected and sent like the Bluetooth record, from `/var/lib/wifi-watch/queue.db`, with the same
+  token.
+- Phones ask only now and then, mostly with a made-up address that changes. The barn's own access point
+  asks too.
+- Without the adapter it waits, and the dashboard shows a gap.
+
+Logs: `journalctl -u wifi-watch`.
