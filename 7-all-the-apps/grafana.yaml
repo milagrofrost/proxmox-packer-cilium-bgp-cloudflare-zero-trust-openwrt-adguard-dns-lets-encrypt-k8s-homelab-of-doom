@@ -183,7 +183,7 @@ data:
         {
           "id": 2,
           "type": "table",
-          "title": "Devices heard in this time range",
+          "title": "Devices seen in this time range (visits, days and minutes_ever count all time). Click a MAC for every visit",
           "gridPos": {
             "h": 12,
             "w": 24,
@@ -200,7 +200,75 @@ data:
                 "type": "influxdb",
                 "uid": "influxdb"
               },
-              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"wifi_seen\" and (r._field == \"rssi_max\" or r._field == \"count\" or r._field == \"asked_for\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"mac\", \"type\"])\n  |> reduce(identity: {first: 2100-01-01T00:00:00Z, last: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200, asked_for: \"\"},\n       fn: (r, accumulator) => ({\n         first: if r._time < accumulator.first then r._time else accumulator.first,\n         last: if r._time > accumulator.last then r._time else accumulator.last,\n         minutes: accumulator.minutes + 1,\n         strongest: if exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest,\n         asked_for: if exists r.asked_for then r.asked_for else accumulator.asked_for}))\n  |> group()\n  |> sort(columns: [\"last\"], desc: true)",
+              "query": "import \"date\"\nimport \"timezone\"\noption location = timezone.location(name: \"America/New_York\")\nstart = int(v: v.timeRangeStart)\nstop = int(v: v.timeRangeStop)\n\nfrom(bucket: \"speedtest\")\n  |> range(start: 0)\n  |> filter(fn: (r) => r._measurement == \"wifi_seen\" and (r._field == \"rssi_max\" or r._field == \"count\" or r._field == \"asked_for\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"mac\", \"type\"])\n  |> sort(columns: [\"_time\"])\n  |> reduce(identity: {first_ever: 2100-01-01T00:00:00Z, prev: 1970-01-01T00:00:00Z, visits: 0, days: 0, minutes_ever: 0,\n       first: 2100-01-01T00:00:00Z, last: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200, asked_for: \"\"},\n       fn: (r, accumulator) => {\n       here = int(v: r._time) >= start and int(v: r._time) < stop\n       return {\n         first_ever: if r._time < accumulator.first_ever then r._time else accumulator.first_ever,\n         prev: r._time,\n         visits: if int(v: r._time) - int(v: accumulator.prev) > int(v: 30m) then accumulator.visits + 1 else accumulator.visits,\n         days: if date.truncate(t: r._time, unit: 1d) != date.truncate(t: accumulator.prev, unit: 1d) then accumulator.days + 1 else accumulator.days,\n         minutes_ever: accumulator.minutes_ever + 1,\n         first: if here and r._time < accumulator.first then r._time else accumulator.first,\n         last: if here and r._time > accumulator.last then r._time else accumulator.last,\n         minutes: if here then accumulator.minutes + 1 else accumulator.minutes,\n         strongest: if here and exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest,\n         asked_for: if exists r.asked_for then r.asked_for else accumulator.asked_for}})\n  |> filter(fn: (r) => r.minutes > 0)\n  |> map(fn: (r) => ({r with new: if int(v: r.first_ever) >= start then \"new\" else \"\"}))\n  |> drop(columns: [\"prev\"])\n  |> group()\n  |> sort(columns: [\"last\"], desc: true)",
+              "refId": "A"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "mac": 0,
+                  "type": 1,
+                  "new": 2,
+                  "visits": 3,
+                  "days": 4,
+                  "first_ever": 5,
+                  "minutes_ever": 6,
+                  "first": 7,
+                  "last": 8,
+                  "minutes": 9,
+                  "strongest": 10,
+                  "asked_for": 11
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "mac"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Every visit by this device",
+                        "url": "/d/barn-wifi?var-mac=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": 4,
+          "type": "table",
+          "title": "Every visit by ${mac}, all time (a new visit starts after 30 quiet minutes)",
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 19
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: 0)\n  |> filter(fn: (r) => r._measurement == \"wifi_seen\" and r.mac == \"${mac}\" and (r._field == \"rssi_max\" or r._field == \"count\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group()\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with gap: int(v: r._time)}))\n  |> difference(columns: [\"gap\"], keepFirst: true)\n  |> map(fn: (r) => ({r with visit: if exists r.gap and r.gap <= int(v: 30m) then 0 else 1}))\n  |> cumulativeSum(columns: [\"visit\"])\n  |> group(columns: [\"visit\"])\n  |> reduce(identity: {arrived: 2100-01-01T00:00:00Z, left: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200},\n       fn: (r, accumulator) => ({\n         arrived: if r._time < accumulator.arrived then r._time else accumulator.arrived,\n         left: if r._time > accumulator.left then r._time else accumulator.left,\n         minutes: accumulator.minutes + 1,\n         strongest: if exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest}))\n  |> group()\n  |> sort(columns: [\"arrived\"], desc: true)",
               "refId": "A"
             }
           ]
@@ -213,7 +281,7 @@ data:
             "h": 9,
             "w": 24,
             "x": 0,
-            "y": 19
+            "y": 28
           },
           "datasource": {
             "type": "influxdb",
@@ -238,7 +306,21 @@ data:
             }
           }
         }
-      ]
+      ],
+      "templating": {
+        "list": [
+          {
+            "type": "textbox",
+            "name": "mac",
+            "label": "MAC address",
+            "query": "",
+            "current": {
+              "text": "",
+              "value": ""
+            }
+          }
+        ]
+      }
     }
   barn-bluetooth.json: |
     {
@@ -287,7 +369,7 @@ data:
         {
           "id": 2,
           "type": "table",
-          "title": "Devices seen in this time range",
+          "title": "Devices seen in this time range (visits, days and minutes_ever count all time). Click a MAC for every visit",
           "gridPos": {
             "h": 12,
             "w": 24,
@@ -304,7 +386,75 @@ data:
                 "type": "influxdb",
                 "uid": "influxdb"
               },
-              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and (r._field == \"rssi_max\" or r._field == \"count\" or r._field == \"name\" or r._field == \"company\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"mac\", \"type\"])\n  |> reduce(identity: {first: 2100-01-01T00:00:00Z, last: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200, name: \"\"},\n       fn: (r, accumulator) => ({\n         first: if r._time < accumulator.first then r._time else accumulator.first,\n         last: if r._time > accumulator.last then r._time else accumulator.last,\n         minutes: accumulator.minutes + 1,\n         strongest: if exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest,\n         name: if exists r.name then r.name else accumulator.name}))\n  |> group()\n  |> sort(columns: [\"last\"], desc: true)",
+              "query": "import \"date\"\nimport \"timezone\"\noption location = timezone.location(name: \"America/New_York\")\nstart = int(v: v.timeRangeStart)\nstop = int(v: v.timeRangeStop)\n\nfrom(bucket: \"speedtest\")\n  |> range(start: 0)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and (r._field == \"rssi_max\" or r._field == \"count\" or r._field == \"name\" or r._field == \"company\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group(columns: [\"mac\", \"type\"])\n  |> sort(columns: [\"_time\"])\n  |> reduce(identity: {first_ever: 2100-01-01T00:00:00Z, prev: 1970-01-01T00:00:00Z, visits: 0, days: 0, minutes_ever: 0,\n       first: 2100-01-01T00:00:00Z, last: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200, name: \"\"},\n       fn: (r, accumulator) => {\n       here = int(v: r._time) >= start and int(v: r._time) < stop\n       return {\n         first_ever: if r._time < accumulator.first_ever then r._time else accumulator.first_ever,\n         prev: r._time,\n         visits: if int(v: r._time) - int(v: accumulator.prev) > int(v: 30m) then accumulator.visits + 1 else accumulator.visits,\n         days: if date.truncate(t: r._time, unit: 1d) != date.truncate(t: accumulator.prev, unit: 1d) then accumulator.days + 1 else accumulator.days,\n         minutes_ever: accumulator.minutes_ever + 1,\n         first: if here and r._time < accumulator.first then r._time else accumulator.first,\n         last: if here and r._time > accumulator.last then r._time else accumulator.last,\n         minutes: if here then accumulator.minutes + 1 else accumulator.minutes,\n         strongest: if here and exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest,\n         name: if exists r.name then r.name else accumulator.name}})\n  |> filter(fn: (r) => r.minutes > 0)\n  |> map(fn: (r) => ({r with new: if int(v: r.first_ever) >= start then \"new\" else \"\"}))\n  |> drop(columns: [\"prev\"])\n  |> group()\n  |> sort(columns: [\"last\"], desc: true)",
+              "refId": "A"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "mac": 0,
+                  "type": 1,
+                  "new": 2,
+                  "visits": 3,
+                  "days": 4,
+                  "first_ever": 5,
+                  "minutes_ever": 6,
+                  "first": 7,
+                  "last": 8,
+                  "minutes": 9,
+                  "strongest": 10,
+                  "name": 11
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "mac"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Every visit by this device",
+                        "url": "/d/barn-bluetooth?var-mac=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": 4,
+          "type": "table",
+          "title": "Every visit by ${mac}, all time (a new visit starts after 30 quiet minutes)",
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 19
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: 0)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and r.mac == \"${mac}\" and (r._field == \"rssi_max\" or r._field == \"count\"))\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group()\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with gap: int(v: r._time)}))\n  |> difference(columns: [\"gap\"], keepFirst: true)\n  |> map(fn: (r) => ({r with visit: if exists r.gap and r.gap <= int(v: 30m) then 0 else 1}))\n  |> cumulativeSum(columns: [\"visit\"])\n  |> group(columns: [\"visit\"])\n  |> reduce(identity: {arrived: 2100-01-01T00:00:00Z, left: 1970-01-01T00:00:00Z, minutes: 0, strongest: -200},\n       fn: (r, accumulator) => ({\n         arrived: if r._time < accumulator.arrived then r._time else accumulator.arrived,\n         left: if r._time > accumulator.left then r._time else accumulator.left,\n         minutes: accumulator.minutes + 1,\n         strongest: if exists r.rssi_max and r.rssi_max > accumulator.strongest then r.rssi_max else accumulator.strongest}))\n  |> group()\n  |> sort(columns: [\"arrived\"], desc: true)",
               "refId": "A"
             }
           ]
@@ -317,7 +467,7 @@ data:
             "h": 9,
             "w": 24,
             "x": 0,
-            "y": 19
+            "y": 28
           },
           "datasource": {
             "type": "influxdb",
@@ -342,7 +492,21 @@ data:
             }
           }
         }
-      ]
+      ],
+      "templating": {
+        "list": [
+          {
+            "type": "textbox",
+            "name": "mac",
+            "label": "MAC address",
+            "query": "",
+            "current": {
+              "text": "",
+              "value": ""
+            }
+          }
+        ]
+      }
     }
   radio-link.json: |
     {
