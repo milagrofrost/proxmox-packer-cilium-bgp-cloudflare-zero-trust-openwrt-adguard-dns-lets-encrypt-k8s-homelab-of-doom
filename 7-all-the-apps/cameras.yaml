@@ -193,7 +193,7 @@ spec:
       containers:
       - name: grid
         # Same image as Home Assistant: it already has Python and ffmpeg.
-        image: docker.io/homeassistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
+        image: docker.io/homeassistant/home-assistant:2026.12.4@sha256:c3df3045f5b54ba0d889fe0f584284fb0c0feb249e2cfd93c1908e831d6cbfea
         command: ["python3", "-u", "/app/grid.py"]
         env:
         - {name: PORT, value: "8090"}
