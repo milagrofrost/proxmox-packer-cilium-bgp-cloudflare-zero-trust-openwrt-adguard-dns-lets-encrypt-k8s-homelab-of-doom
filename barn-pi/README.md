@@ -11,6 +11,51 @@ ansible-playbook -i localhost, -c local barn-pi/deploy.yml --check --diff
 ansible-playbook -i localhost, -c local barn-pi/deploy.yml
 ```
 
+## Network
+
+The barn is `192.168.0.x`, with its own internet. Everything between it and home goes through the Pi, over
+Tailscale.
+
+```mermaid
+flowchart TB
+    subgraph access["1. Getting in from home"]
+        direction LR
+        h["Home devices<br>no VPN app"] --> p1["Barn Pi"] --> lan["Anything on 192.168.0.x"]
+    end
+    subgraph health["2. Is the gear healthy?"]
+        direction LR
+        gear["Access point, radio link,<br>cameras, camper TV"] --> p2["Barn Pi"] --> mon["Gatus (Telegram), AeroMon,<br>Grafana, UniFi"]
+    end
+    subgraph intruders["3. Is someone there?"]
+        direction LR
+        seen["Cameras, and nearby<br>Bluetooth and Wi-Fi"] --> p3["Barn Pi"] --> look["Live view and<br>Grafana history"]
+    end
+    subgraph deploy["4. How changes get there"]
+        direction LR
+        repo["Merge to main"] --> sem["Semaphore on the home Pi<br>Deploy barn Pi, run by hand"] --> p4["Barn Pi"]
+    end
+    access ~~~ health ~~~ intruders ~~~ deploy
+```
+
+Merging does not deploy the Pi: run **Deploy barn Pi** in Semaphore, or the commands under Quick start.
+The access point, radios, router and switch are set up by hand.
+
+Away from home, the cameras are at `cameras.frostbit.in`, behind the Google sign-in.
+
+Not covered yet: nothing alerts about a visitor, no video is kept (each snapshot replaces the last), and
+nothing watches the R7000 or the `.11` radio. No nightly check compares the Pi with the repo.
+
+A UniFi switch (`.111`) does the wiring underneath; the diagram shows only the network it carries.
+
+The switch and access point can't reach `10.10.x.x`, so they send to the Pi, and nginx on the Pi passes it on:
+
+| Sent to the Pi | Goes to |
+|---|---|
+| UniFi ports (TCP 8080, 8443 and others, UDP 3478 and 10001) | UniFi controller, `10.10.100.80` |
+| Syslog from the access point and switch (UDP 514) | AeroMon, `10.10.100.68` |
+
+That nginx set-up was made by hand in `/etc/nginx/nginx.conf`; `deploy.yml` doesn't install it.
+
 ## What keeps it going
 
 | What | Does |
