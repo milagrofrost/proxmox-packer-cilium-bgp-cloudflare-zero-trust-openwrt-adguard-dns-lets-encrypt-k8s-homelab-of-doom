@@ -76,10 +76,14 @@ something to deploy. It changes nothing on the Pi.
 3. **Template:** copy `Deploy barn Pi` as `Drift check: barn Pi`, with the arguments
    `--check --diff --extra-vars=fail_on_drift=true`.
 4. **Secret:** make one with `openssl rand -hex 20`. Put it in the Key Store as a **String**.
-5. **Integration:** Integrations, New, for that template. Auth method **GitHub Webhooks**, with that
-   secret. Add a matcher on the body: `ref` equals `refs/heads/main`. Add an alias to get its address.
-6. **GitHub:** Settings, Webhooks, Add webhook. Payload URL `https://semaphore.frostbit.in` plus the
-   alias path, content type `application/json`, the same secret, **push** events only.
+5. **Integration:** Integrations, New, for that template. Tick **Dry Run**, pick auth method **GitHub
+   Webhooks** and that secret.
+6. **Matcher:** open the integration and switch on **Use project alias**; matchers only apply then. Add
+   one on the body, JSON, key `ref`, `==`, value `refs/heads/main`.
+7. **Address:** back on the Integrations list, **Add alias**. Semaphore may show it as `localhost:3000`;
+   the path is what counts.
+8. **GitHub:** Settings, Webhooks, Add webhook. Payload URL `https://semaphore.frostbit.in` plus that
+   path, content type `application/json`, the same secret, **push** events only.
 
 A green tick under Recent Deliveries means it got through. The address list in the two Cloudflare rules
 is GitHub's and changes now and then.
