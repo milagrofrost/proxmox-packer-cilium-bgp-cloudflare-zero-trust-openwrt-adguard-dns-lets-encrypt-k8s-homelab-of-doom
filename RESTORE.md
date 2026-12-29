@@ -10,6 +10,10 @@ Those apps wait for **Sync** in Argo CD for this reason (see [UPDATES.md](UPDATE
 
 ## What backups exist
 
+![What gets backed up, where the copies are, and what has no copy away from the NFS Pi](images/backups.png)
+
+The drawing is stored inside the image: open `images/backups.png` in Excalidraw to edit it.
+
 | What | Made by | When | Where | Kept |
 |---|---|---|---|---|
 | Copy of every app folder | `pi/apps-backup.sh` (rsync snapshots) | 09:30 UTC daily | Pi: `/usbdrive/apps-nightly/<date>/<app>/` | a daily one for 30 days, a weekly one for a year, then monthly |
