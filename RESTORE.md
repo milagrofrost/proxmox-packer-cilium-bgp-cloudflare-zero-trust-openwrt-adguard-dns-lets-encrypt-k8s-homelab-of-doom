@@ -12,7 +12,8 @@ Those apps wait for **Sync** in Argo CD for this reason (see [UPDATES.md](UPDATE
 
 ![What gets backed up, where the copies are, and what has no copy away from the NFS Pi](images/backups.png)
 
-The drawing is stored inside the image: open `images/backups.png` in Excalidraw to edit it.
+To change it, open [`images/backups.excalidraw`](images/backups.excalidraw) in Excalidraw, then export over `images/backups.png` and
+save the drawing again.
 
 | What | Made by | When | Where | Kept |
 |---|---|---|---|---|
