@@ -1,5 +1,6 @@
 # Deploys everything this repo puts on the Proxmox host: the backup check, the config backup cron
-# job, and the daily homelab report (its files stay in ../homelab-report, next to its tests).
+# job, the CPU governor service, and the daily homelab report (its files stay in ../homelab-report,
+# next to its tests).
 #
 # In Semaphore: Task Templates -> New -> Ansible Playbook, playbook proxmox-host/deploy.yml, an
 # inventory holding the host, and an SSH key for root. Run it with "Dry run" ticked first:
@@ -29,6 +30,7 @@
       - /usr/local/lib/homelab-report/report.py
       - /usr/local/lib/homelab-report/k8s_collect.py
       - /etc/cron.d/homelab-report
+      - /etc/systemd/system/cpu-governor.service
       # Not installed by this playbook, and why
       - /usr/local/sbin/setup-gmail-relay.sh                    # one-time mail relay setup, kept out of the repo
       - /usr/local/lib/homelab-report/test_report.py            # the report's tests: in homelab-report/, not deployed
@@ -87,10 +89,28 @@
         mode: "0644"
       register: drift_report_cron
 
+    - name: Install the CPU governor service
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/cpu-governor.service"
+        dest: /etc/systemd/system/cpu-governor.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: drift_governor
+
+    # Skipped in a dry run: on a first deploy there is no unit yet for systemd to look up.
+    - name: Set the governor now and at every start
+      ansible.builtin.systemd:
+        name: cpu-governor
+        enabled: true
+        state: "{{ 'restarted' if drift_governor is changed else 'started' }}"
+        daemon_reload: true
+      when: not ansible_check_mode
+
     - name: Fail if the host differs from the repo (drift check only)
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
       vars:
-        drift_results: "{{ [drift_script, drift_cron, drift_report_dir, drift_report, drift_report_cron] }}"
+        drift_results: "{{ [drift_script, drift_cron, drift_report_dir, drift_report, drift_report_cron, drift_governor] }}"
 
     - name: Look for files on the host that this repo doesn't install
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"
