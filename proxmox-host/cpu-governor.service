@@ -1,0 +1,12 @@
+# Lets the CPU clock down when idle. The default, performance, keeps it near full speed to no purpose
+# on a host that is mostly idle. Installed by deploy.yml.
+[Unit]
+Description=Set the CPU frequency governor to schedutil
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo schedutil | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor >/dev/null'
+
+[Install]
+WantedBy=multi-user.target
