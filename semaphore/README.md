@@ -85,6 +85,11 @@ something to deploy. It changes nothing on the Pi.
 8. **GitHub:** Settings, Webhooks, Add webhook. Payload URL `https://semaphore.frostbit.in` plus that
    path, content type `application/json`, the same secret, **push** events only.
 
+**More jobs on the same webhook:** repeat steps 5 and 6 for each. They share the address and the
+secret. The dry runs for the Kubernetes nodes, control plane, home Pi, Proxmox host and barn Pi all
+start on a merge, with **Suppress success notifications** ticked, so a message means something differs
+or a run broke. That silences their nightly runs too. Jobs from other repos need their own webhook.
+
 A green tick under Recent Deliveries means it got through. The address list in the two Cloudflare rules
 is GitHub's and changes now and then.
 
