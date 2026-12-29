@@ -3,14 +3,19 @@
 #
 # On the Pi:      ansible-playbook -i localhost, -c local barn-pi/deploy.yml --check --diff
 # From elsewhere: ansible-playbook -i PI_ADDRESS, -u YOUR_USER barn-pi/deploy.yml --check --diff
+#
+# Add  -e fail_on_drift=true  to a dry run and a difference fails it, so it can alert.
 - name: Set up the barn Pi
   hosts: all
   become: true
+  vars:
+    fail_on_drift: false
   tasks:
     - name: Install unattended-upgrades
       ansible.builtin.apt:
         name: unattended-upgrades
         state: present
+      register: drift_uu_pkg
 
     - name: Turn on the daily update run
       ansible.builtin.copy:
@@ -21,6 +26,7 @@
         content: |
           APT::Periodic::Update-Package-Lists "1";
           APT::Periodic::Unattended-Upgrade "1";
+      register: drift_uu_daily
 
     # Debian's default list covers Debian and its security updates. Raspberry Pi's own packages
     # (kernel, firmware) are left to a manual upgrade, so nothing changes the boot files unattended.
@@ -33,6 +39,7 @@
         content: |
           Unattended-Upgrade::Automatic-Reboot "true";
           Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+      register: drift_uu_reboot
 
     - name: Look at Tailscale's settings
       ansible.builtin.command: tailscale debug prefs
@@ -61,6 +68,7 @@
         owner: root
         group: root
         mode: "0755"
+      register: drift_watch
 
     - name: Install its cron entry
       ansible.builtin.copy:
@@ -69,6 +77,7 @@
         owner: root
         group: root
         mode: "0644"
+      register: drift_watch_cron
 
     # Made by hand, once: the camera password is not in the repo (see README.md).
     - name: Look for the camera login
@@ -88,6 +97,7 @@
         owner: root
         group: root
         mode: "0755"
+      register: drift_cameras
 
     - name: Install its cron entry
       ansible.builtin.copy:
@@ -96,12 +106,14 @@
         owner: root
         group: root
         mode: "0644"
+      register: drift_cameras_cron
 
     # The Bluetooth record. Its InfluxDB token is made by hand, once (see README.md).
     - name: Install the Bluetooth library
       ansible.builtin.apt:
         name: python3-bleak
         state: present
+      register: drift_bleak
 
     - name: An account for the Bluetooth watcher
       ansible.builtin.user:
@@ -110,6 +122,7 @@
         groups: bluetooth
         shell: /usr/sbin/nologin
         create_home: false
+      register: drift_ble_user
 
     - name: Install the Bluetooth watcher
       ansible.builtin.copy:
@@ -143,6 +156,7 @@
       ansible.builtin.apt:
         name: [iw, rfkill]
         state: present
+      register: drift_wifi_tools
 
     - name: Keep NetworkManager off the USB adapter
       ansible.builtin.copy:
@@ -204,6 +218,7 @@
         owner: root
         group: root
         mode: "0755"
+      register: drift_systemd_dir
 
     # The Pi's own watchdog resets the board if it hangs. 15 seconds is the longest it allows.
     - name: Turn on the hardware watchdog
@@ -221,3 +236,25 @@
       ansible.builtin.systemd:
         daemon_reexec: true
       when: watchdog is changed
+
+    - name: Fail if the Pi differs from the repo (drift check only)
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
+      vars:
+        drift_results:
+          - "{{ drift_uu_pkg }}"
+          - "{{ drift_uu_daily }}"
+          - "{{ drift_uu_reboot }}"
+          - "{{ drift_watch }}"
+          - "{{ drift_watch_cron }}"
+          - "{{ drift_cameras }}"
+          - "{{ drift_cameras_cron }}"
+          - "{{ drift_bleak }}"
+          - "{{ drift_ble_user }}"
+          - "{{ drift_wifi_tools }}"
+          - "{{ drift_systemd_dir }}"
+          - "{{ ble_script }}"
+          - "{{ ble_unit }}"
+          - "{{ wifi_nm }}"
+          - "{{ wifi_script }}"
+          - "{{ wifi_unit }}"
+          - "{{ watchdog }}"
