@@ -18,7 +18,7 @@ Tailscale.
 
 ![Barn network: getting in from home, gear health, spotting visitors and deploying](diagram.png)
 
-Edit it by opening `diagram.png` in Excalidraw: the drawing is stored inside the image.
+To change it, open [`diagram.excalidraw`](diagram.excalidraw) in Excalidraw, then export over `diagram.png` and save the drawing again.
 
 Merging does not deploy the Pi: run **Deploy barn Pi** in Semaphore, or the commands under Quick start.
 The access point, radios, router and switch are set up by hand.
