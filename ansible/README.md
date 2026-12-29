@@ -1,7 +1,7 @@
 # Shared Ansible pieces
 
 Used by the host playbooks: [`pi/`](../pi), [`proxmox-host/`](../proxmox-host) (which also deploys
-the [daily report](../homelab-report)), [`k8s-nodes/`](../k8s-nodes) and [`k8s-m1/`](../k8s-m1).
+the [daily report](../homelab-report)), [`k8s-nodes/`](../k8s-nodes), [`k8s-m1/`](../k8s-m1) and [`barn-pi/`](../barn-pi).
 
 - [`fail-on-drift.yml`](fail-on-drift.yml): makes a dry run with `-e fail_on_drift=true` fail when a
   deployed file differs from the repo. Each playbook includes it after its copy tasks, so the rule is

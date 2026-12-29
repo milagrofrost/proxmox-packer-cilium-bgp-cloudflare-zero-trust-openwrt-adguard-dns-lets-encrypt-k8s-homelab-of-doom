@@ -73,3 +73,24 @@ resource "cloudflare_zero_trust_access_policy" "argocd_webhook" {
 
   include = [for range in local.github_hook_ips : { ip = { ip = range } }]
 }
+
+# The same for Semaphore, so a push to GitHub can start a job. Only the integration addresses skip the
+# sign-in; Semaphore checks each call's signature (see semaphore/README.md).
+resource "cloudflare_zero_trust_access_application" "semaphore_webhook" {
+  zone_id                   = data.cloudflare_zones.default.result[0].id
+  name                      = "Semaphore webhook"
+  domain                    = "semaphore.${var.cloudflare_zone}/api/integrations"
+  type                      = "self_hosted"
+  session_duration          = "24h"
+  auto_redirect_to_identity = false
+}
+
+resource "cloudflare_zero_trust_access_policy" "semaphore_webhook" {
+  account_id = var.cloudflare_account_id
+  app_id     = cloudflare_zero_trust_access_application.semaphore_webhook.id
+  name       = "Semaphore webhook bypass"
+  precedence = "100"
+  decision   = "bypass"
+
+  include = [for range in local.github_hook_ips : { ip = { ip = range } }]
+}

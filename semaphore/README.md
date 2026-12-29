@@ -64,6 +64,26 @@ user, and runs a systemd service capped at 1 GB of RAM.
   ends green when it finds changes, so give the Terraform check `TF_CLI_ARGS_plan=-detailed-exitcode` too.
 - Each run also sends a success message. Tick **Suppress success notifications** on a template if that is noisy.
 
+### A webhook from GitHub
+A push to `main` can start a job. Here it starts a dry run of the barn Pi, so you're told when there is
+something to deploy. It changes nothing on the Pi.
+
+1. **Cloudflare sign-in:** apply [4-zero-trust](../4-zero-trust/terraform/README.md). It lets GitHub's
+   addresses past the sign-in on `semaphore.frostbit.in/api/integrations` only.
+2. **Firewall:** add a custom rule, `semaphore webhook from GitHub`, next to the
+   [Argo CD one](../argocd/README.md#webhook-from-github) and the same as it, but for a POST to host
+   `semaphore.frostbit.in` with a path starting `/api/integrations/`.
+3. **Template:** copy `Deploy barn Pi` as `Drift check: barn Pi`, with the arguments
+   `--check --diff --extra-vars=fail_on_drift=true`.
+4. **Secret:** make one with `openssl rand -hex 20`. Put it in the Key Store as a **String**.
+5. **Integration:** Integrations, New, for that template. Auth method **GitHub Webhooks**, with that
+   secret. Add a matcher on the body: `ref` equals `refs/heads/main`. Add an alias to get its address.
+6. **GitHub:** Settings, Webhooks, Add webhook. Payload URL `https://semaphore.frostbit.in` plus the
+   alias path, content type `application/json`, the same secret, **push** events only.
+
+A green tick under Recent Deliveries means it got through. The address list in the two Cloudflare rules
+is GitHub's and changes now and then.
+
 ### Backups
 [`backup.sh`](backup.sh) saves everything Semaphore needs in one file per run: the database (a consistent
 copy, even while it's running), `/etc/semaphore` (its encryption key and any secrets files) and the
