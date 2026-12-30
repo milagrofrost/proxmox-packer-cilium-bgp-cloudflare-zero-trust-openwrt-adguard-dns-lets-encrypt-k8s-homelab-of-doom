@@ -1,0 +1,241 @@
+# Guacamole: a Windows desktop (minnie) in a browser tab, over RDP.
+#
+# How it fits together
+#   - One pod with two containers. "guacamole" is the web page, "guacd" speaks RDP to the PC. guacd has no
+#     login of its own, so it has no Service and the network policy below refuses it to other pods.
+#   - It keeps nothing: no database and no volume. The one connection is written out in the ExternalSecret
+#     below, so changing a setting is a pull request.
+#
+# Signing in, from outside: Cloudflare Access, then Guacamole's own login, then the Windows login.
+# The home network skips Access. The Windows password is typed each time and is not stored anywhere.
+#
+# Before merging
+#   - On the PC (Windows Pro or better, Home can't do it): Settings > System > Remote Desktop, on, and keep
+#     "Require devices to use Network Level Authentication". Give it a fixed address on the router.
+#     It must be awake; Guacamole doesn't wake it.
+#   - Make the "guacamole-user-mapping" secret in Google Secret Manager, in PowerShell 7. "host" is the PC's
+#     address. Use a long random password that is used nowhere else: only its SHA-256 is stored, unsalted.
+#
+#       $project  = (Select-String argocd/external-secrets/store.yaml -Pattern 'projectID:\s*(\S+)').Matches[0].Groups[1].Value
+#       $password = Read-Host 'Guacamole password' -AsSecureString | ConvertFrom-SecureString -AsPlainText
+#       $sha256   = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($password)))
+#       $file     = New-TemporaryFile
+#       @{ username = (Read-Host 'Guacamole user name'); password_sha256 = $sha256; host = (Read-Host 'PC address') } |
+#         ConvertTo-Json -Compress | Set-Content $file -NoNewline
+#       gcloud secrets create guacamole-user-mapping --project $project --replication-policy automatic --data-file $file
+#       Remove-Item $file
+#
+#     Without it the pod waits in ContainerCreating. A later change is picked up within about an hour, with
+#     no restart.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: guacamole
+  labels: {app: guacamole}
+  annotations:
+    catalog.frostbit.in/purpose: "Guacamole: minnie's Windows desktop in the browser"
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: guacamole}
+  name: user-mapping
+  namespace: guacamole
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  target:
+    name: user-mapping
+    # Orphan: removing this leaves the Secret in place.
+    creationPolicy: Orphan
+    template:
+      engineVersion: v2
+      data:
+        # No username or password for the PC: with "nla", Guacamole asks for them.
+        # ignore-cert: Windows signs its own certificate and replaces it every six months.
+        user-mapping.xml: |
+          <user-mapping>
+            <authorize username="{{ .username | html }}" password="{{ .password_sha256 | html }}" encoding="sha256">
+              <connection name="minnie">
+                <protocol>rdp</protocol>
+                <param name="hostname">{{ .host | html }}</param>
+                <param name="port">3389</param>
+                <param name="security">nla</param>
+                <param name="ignore-cert">true</param>
+                <param name="resize-method">display-update</param>
+              </connection>
+            </authorize>
+          </user-mapping>
+  dataFrom:
+  - extract: {key: guacamole-user-mapping}
+---
+# ClusterIP, not LoadBalancer: the login is only offered through the Gateway.
+apiVersion: v1
+kind: Service
+metadata:
+  labels: {app: guacamole, service-type: internal}
+  name: service
+  namespace: guacamole
+spec:
+  type: ClusterIP
+  selector: {app: guacamole}
+  ports:
+  - {name: guacamole, port: 8080, targetPort: 8080}
+---
+# In: the web page only, never guacd's port. Out: Remote Desktop on the home network, and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels: {app: guacamole}
+  name: rdp-only
+  namespace: guacamole
+spec:
+  podSelector:
+    matchLabels: {app: guacamole}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 8080}
+  egress:
+  - to:
+    - ipBlock: {cidr: 10.10.100.0/23}
+    ports:
+    - {protocol: TCP, port: 3389}
+  - to:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: kube-system}
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels: {app: guacamole}
+  name: deploy
+  namespace: guacamole
+spec:
+  replicas: 1
+  # Sign-ins and open desktops live in the pod's memory, so never run two.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: guacamole}
+  template:
+    metadata:
+      labels: {app: guacamole}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      # Keep both images on the same version.
+      - name: guacamole
+        image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
+        env:
+        - {name: GUACD_HOSTNAME, value: 127.0.0.1}
+        # Serve at /, not /guacamole.
+        - {name: WEBAPP_CONTEXT, value: ROOT}
+        # Five wrong passwords block an address for five minutes. This makes it the visitor's address
+        # instead of the Gateway's, which would block everyone.
+        - {name: REMOTE_IP_VALVE_ENABLED, value: "true"}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: {path: /, port: 8080}
+        resources:
+          requests: {cpu: 50m, memory: 384Mi}
+          limits: {memory: 1Gi}
+        securityContext:
+          runAsUser: 1001
+          runAsGroup: 1001
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - {name: user-mapping, mountPath: /etc/guacamole, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      - name: guacd
+        image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+        env:
+        - {name: HOME, value: /home/guacd}
+        readinessProbe:
+          tcpSocket: {port: 4822}
+        resources:
+          requests: {cpu: 50m, memory: 128Mi}
+          limits: {memory: 1Gi}
+        securityContext:
+          runAsUser: 1000
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        # FreeRDP wants somewhere to write its settings.
+        - {name: guacd-home, mountPath: /home/guacd}
+      volumes:
+      - {name: user-mapping, secret: {secretName: user-mapping}}
+      - {name: tmp, emptyDir: {}}
+      - {name: guacd-home, emptyDir: {}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels: {app: guacamole}
+  name: gateway
+  namespace: guacamole
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: guacamole.frostbit.in
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - hostname: guacamole.frostbit.in
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - kind: Secret
+        name: secret-tls-guacamole
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels: {app: guacamole}
+  name: route
+  namespace: guacamole
+spec:
+  parentRefs:
+  - name: gateway
+    namespace: guacamole
+  rules:
+  - backendRefs:
+    - name: service
+      port: 8080
+    matches: null
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels: {app: guacamole}
+  name: tunnel
+  namespace: guacamole
+subjects:
+- name: gateway
+  spec:
+    fqdn: guacamole.frostbit.in
+    target: http://cilium-gateway-gateway.guacamole.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
