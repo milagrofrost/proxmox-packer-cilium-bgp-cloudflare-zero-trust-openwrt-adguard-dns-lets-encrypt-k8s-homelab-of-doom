@@ -19,6 +19,13 @@ Entry format:
 
 ---
 
+### D16: Guacamole, a browser desktop for minnie (2026-12-30)
+- Rule: new-app-or-public-name
+- Decided by: owner
+- What: A new app, `7-all-the-apps/guacamole.yaml`, published as `guacamole.frostbit.in` behind Cloudflare Access.
+- Why: The owner asked for a web remote desktop to his PC. Merging the pull request is the approval of the name.
+- Rule written: no.
+
 ### D15: Flying K8s comes into the repo (2026-12-21)
 - Rule: new-app-or-public-name
 - Decided by: owner
