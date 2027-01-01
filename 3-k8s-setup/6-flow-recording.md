@@ -32,24 +32,12 @@ no `"flow"` line after an hour, look for `hubble` errors in the agent's log.
 ## Collect
 
 Leave it for at least a week, so weekday jobs, nightly backups and a weekend are all in it. The files on a
-node are in its memory, so a reboot loses them. [flow-records](../7-all-the-apps/flow-records.yaml) copies
-them every hour to `/nfsshare/apps/flow-records/<node>/<boot id>/` on the NFS server, through
-2026-12-30. A reboot then loses at most the last two hours.
-
-The copies name addresses on the home network and on the internet, so keep them out of this repo.
+node are in its memory, so a reboot loses them: copy off what you need first. The records collected
+through 2026-12-30 are on the NFS server, in `/nfsshare/apps/flow-records/<node>/<boot id>/`. They name
+addresses on the home network and on the internet, so keep them out of this repo.
 
 A week does not show everything: certificate renewals, restores and anything rarely used still need
 their own rules, taken from the app's configuration.
-
-When the week is over, delete `7-all-the-apps/flow-records.yaml` and its line in
-`.github/validate/rules.yaml`. Argo CD leaves running things alone when a file is removed, so also run
-(the copies stay on the NFS server):
-
-```sh
-kubectl -n argocd delete application flow-records --ignore-not-found
-kubectl delete namespace flow-records
-kubectl delete pv nfs-flow-records
-```
 
 ## Turn it off
 
