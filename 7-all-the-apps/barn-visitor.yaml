@@ -10,6 +10,10 @@
 # AeroMon only keeps each device's latest access point, so the job remembers barn sightings itself. Just
 # after a restart it has none: a phone that has just left the barn could cause one alert.
 #
+# Each minute it judges, it writes one row to InfluxDB's barn-visitor bucket: minutes of close Bluetooth,
+# how many of our devices were at the barn, and whether it alerted. Counts only, no addresses. The Grafana
+# dashboard Barn Visitor draws them. Not judging leaves a gap.
+#
 # It starts by only logging (DRY_RUN below). See what it would have sent with
 #   kubectl -n barn-visitor logs deploy/deploy
 # The log goes when the pod is replaced. Set DRY_RUN to "false" to send.
@@ -18,10 +22,14 @@
 # are private: device addresses never go in this repo. One JSON object:
 #   {"token": "<read-only InfluxDB token for the speedtest bucket>",
 #    "devices": "<WiFi addresses of our own devices, as AeroMon shows them, separated by spaces>",
-#    "webhook": "http://service.homeass.svc.cluster.local:8123/api/webhook/<WEBHOOK_ID>"}
+#    "webhook": "http://service.homeass.svc.cluster.local:8123/api/webhook/<WEBHOOK_ID>",
+#    "write_token": "<InfluxDB token that can write the barn-visitor bucket and nothing else>"}
 # Until it exists the pod waits and says so. A change is picked up within a few minutes, with no restart.
-# The token:
+# The read token:
 #   kubectl -n influxdb exec deploy/deploy -- sh -c 'influx auth create --org homelab --description barn-visitor --read-bucket "$(influx bucket list --org homelab --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --name speedtest --hide-headers | cut -f1)" --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN"'
+# The bucket, and then the write token with the id the first command prints:
+#   kubectl -n influxdb exec deploy/deploy -- sh -c 'influx bucket create --org homelab --name barn-visitor --retention 0 --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN"'
+#   kubectl -n influxdb exec deploy/deploy -- sh -c 'influx auth create --org homelab --description barn-visitor-write --write-bucket <ID> --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN"'
 #
 # The Home Assistant automation lives in Home Assistant. Add this, with a long random WEBHOOK_ID and the
 # notify entity that reaches you:
@@ -130,13 +138,22 @@ data:
 
 
     def barn_wifi(devices):
-        """(when each of our devices was last on the barn access point, when AeroMon last reached it)"""
+        """({our device: when it was last on the barn access point}, when AeroMon last reached it)"""
         summary = json.loads(fetch(AEROMON + "/api/summary"))
         polled = max((a.get("last_ok") or 0 for a in summary["aps"] if a["ip"] == BARN_AP), default=0)
         clients = json.loads(fetch(AEROMON + "/api/clients"))
-        ours = [c["last_seen"] for c in clients
-                if c["mac"].lower() in devices and c.get("ap_ip") == BARN_AP and c.get("last_seen")]
+        ours = {c["mac"].lower(): c["last_seen"] for c in clients
+                if c["mac"].lower() in devices and c.get("ap_ip") == BARN_AP and c.get("last_seen")}
         return ours, polled
+
+
+    def row(ts, heard, ours, alert):
+        return "barn_visitor heard=%di,ours=%di,alert=%di %d" % (heard, ours, alert, ts)
+
+
+    def record(token, line):
+        fetch(INFLUX + "/api/v2/write?org=homelab&bucket=barn-visitor&precision=s", line.encode(),
+              {"Authorization": "Token " + token})
 
 
     def check(now, quiet_until, ours_seen):
@@ -148,27 +165,37 @@ data:
         if not (token and webhook and devices):
             return "not set up: the barn-visitor-settings secret is missing or incomplete", quiet_until
         ours, polled = barn_wifi(devices)
-        ours_seen.update(ours)
-        ours_seen.difference_update({t for t in ours_seen if t < now - OURS_WITHIN})
+        for mac, seen in ours.items():
+            ours_seen[mac] = max(seen, ours_seen.get(mac, 0))
+        for mac in [m for m, seen in ours_seen.items() if seen < now - OURS_WITHIN]:
+            del ours_seen[mac]
         strong, reported = bluetooth(token)
         if now - reported > BLE_STALE:
             return "not judging: no recent Bluetooth record from the barn", quiet_until
         if now - polled > AP_STALE:
             return "not judging: AeroMon hasn't reached the barn access point lately", quiet_until
-        alert, heard = decide(now, strong, ours_seen, quiet_until)
-        if not alert:
-            return "", quiet_until
-        message = ("Bluetooth close by in %d of the last %d minutes, and none of our devices on the barn WiFi."
-                   % (heard, WINDOW // 60))
-        if not DRY_RUN:
-            fetch(webhook, json.dumps({"title": "Someone at the barn?", "message": message}).encode(),
-                  {"Content-Type": "application/json"})
-        return ("would send: " if DRY_RUN else "sent: ") + message, now + QUIET
+        alert, heard = decide(now, strong, ours_seen.values(), quiet_until)
+        said = ""
+        if alert:
+            message = ("Bluetooth close by in %d of the last %d minutes, and none of our devices on the barn WiFi."
+                       % (heard, WINDOW // 60))
+            if not DRY_RUN:
+                fetch(webhook, json.dumps({"title": "Someone at the barn?", "message": message}).encode(),
+                      {"Content-Type": "application/json"})
+            said, quiet_until = ("would send: " if DRY_RUN else "sent: ") + message, now + QUIET
+        # For the dashboard. Failing to record must not lose the hour of quiet, so it isn't raised.
+        write_token = setting("write_token")
+        if write_token:
+            try:
+                record(write_token, row(now, heard, len(ours_seen), alert))
+            except Exception as error:
+                said = said or "could not record: %s" % type(error).__name__
+        return said, quiet_until
 
 
     def main():
         print("watching; DRY_RUN is %s" % DRY_RUN, flush=True)
-        quiet_until, last, ours_seen = 0, "", set()
+        quiet_until, last, ours_seen = 0, "", {}
         while True:
             try:
                 said, quiet_until = check(time.time(), quiet_until, ours_seen)
@@ -199,7 +226,7 @@ spec:
       labels:
         app: barn-visitor
       annotations:
-        checksum/script: "30360d604ff58bd4"
+        checksum/script: "75590b132172bd22"
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}

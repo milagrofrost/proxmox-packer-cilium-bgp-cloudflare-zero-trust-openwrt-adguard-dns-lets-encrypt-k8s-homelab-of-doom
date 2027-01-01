@@ -322,6 +322,218 @@ data:
         ]
       }
     }
+  barn-visitor.json: |
+    {
+      "uid": "barn-visitor",
+      "title": "Barn Visitor",
+      "time": {
+        "from": "now-5d",
+        "to": "now"
+      },
+      "refresh": "1m",
+      "schemaVersion": 39,
+      "annotations": {
+        "list": [
+          {
+            "name": "Alerts",
+            "enable": true,
+            "iconColor": "red",
+            "datasource": {
+              "type": "influxdb",
+              "uid": "influxdb"
+            },
+            "target": {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"barn-visitor\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"barn_visitor\") \n  |> filter(fn: (r) => r._field == \"alert\" and r._value == 1)",
+              "refId": "alerts"
+            }
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "state-timeline",
+          "title": "What the rule saw (red lines mark alerts, sent or only logged)",
+          "gridPos": {
+            "h": 5,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"barn-visitor\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"barn_visitor\")\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> map(fn: (r) => ({_time: r._time, _value: if r.heard < 3 then 0 else if r.ours > 0 then 1 else 2}))\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: true)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "fillOpacity": 90,
+                "lineWidth": 0
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "quiet",
+                      "color": "#3a3f4b"
+                    },
+                    "1": {
+                      "text": "close Bluetooth, ours at the barn",
+                      "color": "green"
+                    },
+                    "2": {
+                      "text": "close Bluetooth, none of ours",
+                      "color": "red"
+                    }
+                  }
+                }
+              ],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#3a3f4b",
+                    "value": null
+                  }
+                ]
+              }
+            }
+          },
+          "options": {
+            "showValue": "never",
+            "mergeValues": true,
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Close Bluetooth: devices at -70 dBm or stronger, each minute",
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 5
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and r._field == \"rssi_max\" and r._value >= -70)\n  |> group()\n  |> aggregateWindow(every: 1m, fn: count, createEmpty: true)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "min": 0,
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60
+              }
+            }
+          }
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "WiFi searching: strong devices (-50 dBm or stronger) asking for a network",
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 12
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"wifi_seen\" and r._field == \"rssi_max\" and r._value >= -50)\n  |> group()\n  |> aggregateWindow(every: 1m, fn: count, createEmpty: true)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "min": 0,
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60
+              }
+            }
+          }
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Our devices on the barn WiFi in the last 15 minutes",
+          "gridPos": {
+            "h": 6,
+            "w": 24,
+            "x": 0,
+            "y": 19
+          },
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "influxdb"
+              },
+              "query": "from(bucket: \"barn-visitor\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"barn_visitor\")\n  |> filter(fn: (r) => r._field == \"ours\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: true)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "min": 0,
+              "decimals": 0,
+              "custom": {
+                "fillOpacity": 30,
+                "spanNulls": false,
+                "lineInterpolation": "stepAfter"
+              }
+            }
+          }
+        }
+      ]
+    }
   barn-bluetooth.json: |
     {
       "uid": "barn-bluetooth",
@@ -1565,6 +1777,8 @@ spec:
             path: barn-bluetooth.json
           - key: barn-wifi.json
             path: barn-wifi.json
+          - key: barn-visitor.json
+            path: barn-visitor.json
 ---
 
 
