@@ -168,6 +168,12 @@ data:
       interval: 1m
       conditions: ["[CONNECTED] == true"]
       alerts: [{type: telegram}]
+    - name: Barn camera 215
+      group: Barn
+      url: tcp://192.168.0.215:554
+      interval: 1m
+      conditions: ["[CONNECTED] == true"]
+      alerts: [{type: telegram}]
     # The barn access point, an Aerohive like the ones in the house: its web page port.
     - name: Barn AP
       group: Barn
