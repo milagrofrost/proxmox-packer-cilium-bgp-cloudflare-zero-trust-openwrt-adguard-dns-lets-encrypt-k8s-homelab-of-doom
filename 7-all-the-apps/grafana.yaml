@@ -396,11 +396,11 @@ data:
                       "color": "#3a3f4b"
                     },
                     "1": {
-                      "text": "close Bluetooth, ours at the barn",
+                      "text": "a device stayed, ours at the barn",
                       "color": "green"
                     },
                     "2": {
-                      "text": "close Bluetooth, none of ours",
+                      "text": "a device stayed, none of ours",
                       "color": "red"
                     }
                   }
@@ -438,7 +438,7 @@ data:
         {
           "id": 2,
           "type": "timeseries",
-          "title": "Close Bluetooth: devices at -70 dBm or stronger, each minute",
+          "title": "Bluetooth devices heard each minute, at any signal",
           "gridPos": {
             "h": 7,
             "w": 24,
@@ -455,7 +455,7 @@ data:
                 "type": "influxdb",
                 "uid": "influxdb"
               },
-              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and r._field == \"rssi_max\" and r._value >= -70)\n  |> group()\n  |> aggregateWindow(every: 1m, fn: count, createEmpty: true)",
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and r._field == \"rssi_max\")\n  |> group()\n  |> aggregateWindow(every: 1m, fn: count, createEmpty: true)",
               "refId": "A"
             }
           ],

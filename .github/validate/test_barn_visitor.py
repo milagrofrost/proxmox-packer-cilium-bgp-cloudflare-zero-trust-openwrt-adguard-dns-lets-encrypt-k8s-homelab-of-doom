@@ -15,21 +15,24 @@ w = {"__name__": "watch"}
 exec(compile(SCRIPT, "watch.py", "exec"), w)
 
 NOW = 1_000_000.0
-HEARD = [NOW - 120, NOW - 60, NOW]
+HEARD = [("d1", NOW - 120), ("d1", NOW - 60), ("d1", NOW)]
 
 
 class Decide(unittest.TestCase):
-    def test_three_close_minutes_and_none_of_ours(self):
+    def test_three_minutes_of_one_device_and_none_of_ours(self):
         self.assertEqual(w["decide"](NOW, HEARD, [], 0), (True, 3))
 
     def test_two_minutes_are_not_enough(self):
         self.assertFalse(w["decide"](NOW, HEARD[1:], [], 0)[0])
 
-    def test_several_devices_in_one_minute_count_once(self):
-        self.assertFalse(w["decide"](NOW, [NOW] * 5, [], 0)[0])
+    def test_different_devices_do_not_add_up(self):
+        self.assertFalse(w["decide"](NOW, [("d1", NOW - 120), ("d2", NOW - 60), ("d3", NOW)], [], 0)[0])
+
+    def test_one_minute_twice_counts_once(self):
+        self.assertFalse(w["decide"](NOW, [("d1", NOW)] * 5, [], 0)[0])
 
     def test_old_minutes_do_not_count(self):
-        self.assertFalse(w["decide"](NOW, [NOW - 700, NOW - 650, NOW], [], 0)[0])
+        self.assertFalse(w["decide"](NOW, [("d1", NOW - 700), ("d1", NOW - 650), ("d1", NOW)], [], 0)[0])
 
     def test_ours_on_the_wifi_lately(self):
         self.assertFalse(w["decide"](NOW, HEARD, [NOW - 14 * 60], 0)[0])
@@ -104,6 +107,13 @@ class Reading(unittest.TestCase):
         self.assertEqual(second - first, 60)
         with mock.patch.dict(w, {"fetch": lambda *a, **k: "\r\n"}):
             self.assertEqual(w["times"]("t", "q"), [])
+
+    def test_bluetooth_sightings_keep_the_device(self):
+        text = (",result,table,_time,mac\r\n,_result,0,2026-01-01T00:00:00Z,aa\r\n"
+                ",_result,0,2026-01-01T00:01:00Z,bb\r\n\r\n")
+        with mock.patch.dict(w, {"fetch": lambda *a, **k: text}):
+            (a, first), (b, second) = w["sightings"]("t", "q")
+        self.assertEqual((a, b, second - first), ("aa", "bb", 60))
 
     def test_only_our_devices_on_the_barn_ap(self):
         answers = {

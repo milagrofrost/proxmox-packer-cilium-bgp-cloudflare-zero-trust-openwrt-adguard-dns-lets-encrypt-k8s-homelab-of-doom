@@ -1,9 +1,10 @@
-# Says when someone who isn't one of us may be at the barn: Bluetooth close by, and none of our own
+# Says when someone who isn't one of us may be at the barn: a Bluetooth device that stays, and none of our own
 # devices on the barn's WiFi. Once a minute it reads the barn Pi's Bluetooth record from InfluxDB and the
 # barn access point's clients from AeroMon, and calls a Home Assistant webhook.
 #
-# An alert needs 3 of the last 10 minutes at -70 dBm or stronger, and none of our devices on the barn
-# WiFi in the last 15 minutes. One alert, then quiet for an hour. It doesn't judge when the barn's
+# An alert needs one Bluetooth device heard in 3 of the last 10 minutes, at any signal, and none of our
+# devices on the barn WiFi in the last 15 minutes. Signal isn't used: at -70 dBm or stronger, most of our
+# own visits didn't count. One alert, then quiet for an hour. It doesn't judge when the barn's
 # Bluetooth rows or AeroMon's last poll of the barn access point are old: with the link down, our own
 # phones would look absent. A visit during an outage doesn't alert.
 #
@@ -11,7 +12,8 @@
 # after a restart it has none: a phone that has just left the barn could cause one alert.
 #
 # Each minute it judges, it writes one row to InfluxDB's barn-visitor bucket: minutes of close Bluetooth,
-# how many of our devices were at the barn, and whether it alerted. Counts only, no addresses. The Grafana
+# how many of our devices were at the barn, and whether it alerted (heard is the most minutes, out of the
+# last ten, that any one device was heard). Counts only, no addresses. The Grafana
 # dashboard Barn Visitor draws them. Not judging leaves a gap.
 #
 # It starts by only logging (DRY_RUN below). See what it would have sent with
@@ -50,7 +52,7 @@ metadata:
   labels:
     app: barn-visitor
   annotations:
-    catalog.frostbit.in/purpose: "Notifies when Bluetooth is close at the barn and none of our devices are on its WiFi."
+    catalog.frostbit.in/purpose: "Notifies when a Bluetooth device stays at the barn and none of our devices are on its WiFi."
   name: barn-visitor
 ---
 apiVersion: external-secrets.io/v1
@@ -85,17 +87,20 @@ data:
     DRY_RUN = os.environ.get("DRY_RUN", "true").lower() != "false"
     BARN_AP = os.environ.get("BARN_AP", "192.168.0.121")
 
-    STRONG_DBM = -70
-    NEEDED, WINDOW = 3, 10 * 60  # minutes heard, out of the last ten
+    NEEDED, WINDOW = 3, 10 * 60  # minutes one device is heard, out of the last ten
     OURS_WITHIN = 15 * 60
     QUIET = 60 * 60
     BLE_STALE, AP_STALE = 5 * 60, 3 * 60
 
 
-    def decide(now, strong, ours_seen, quiet_until):
-        """strong: times of the minutes with close Bluetooth. ours_seen: when our devices were last
-        on the barn WiFi. Returns (alert, minutes heard)."""
-        heard = len({t for t in strong if now - WINDOW < t <= now})
+    def decide(now, sightings, ours_seen, quiet_until):
+        """sightings: (device, time) for each minute a Bluetooth device was heard. ours_seen: when our
+        devices were last on the barn WiFi. Returns (alert, the most minutes any one device was heard)."""
+        minutes = {}
+        for device, t in sightings:
+            if now - WINDOW < t <= now:
+                minutes.setdefault(device, set()).add(t)
+        heard = max(map(len, minutes.values()), default=0)
         ours = any(now - OURS_WITHIN <= t for t in ours_seen)
         return heard >= NEEDED and not ours and now >= quiet_until, heard
 
@@ -127,14 +132,29 @@ data:
         return found
 
 
+    def sightings(token, flux):
+        """(mac, _time as seconds) for each row a Flux query returns."""
+        text = fetch(INFLUX + "/api/v2/query?org=homelab", flux.encode(), {
+            "Authorization": "Token " + token, "Content-Type": "application/vnd.flux",
+            "Accept": "application/csv"})
+        found, columns = [], None
+        for row in csv.reader(io.StringIO(text)):
+            if "_time" in row:
+                columns = row.index("mac"), row.index("_time")
+            elif columns and len(row) > max(columns) and row[columns[1]]:
+                when = datetime.fromisoformat(row[columns[1]].replace("Z", "+00:00")).timestamp()
+                found.append((row[columns[0]], when))
+        return found
+
+
     def bluetooth(token):
-        """(times of close minutes, when the watcher last reported)"""
+        """((address, time) of each minute a device was heard, when the watcher last reported)"""
         start = 'from(bucket: "speedtest") |> range(start: -%ds)' % WINDOW
-        strong = times(token, start + ' |> filter(fn: (r) => r._measurement == "ble_seen" and r._field == "rssi_max"'
-                       ' and r._value >= %d) |> group() |> keep(columns: ["_time"])' % STRONG_DBM)
+        seen = sightings(token, start + ' |> filter(fn: (r) => r._measurement == "ble_seen" and r._field == "rssi_max")'
+                         ' |> group() |> keep(columns: ["_time", "mac"])')
         alive = times(token, start + ' |> filter(fn: (r) => r._measurement == "ble_scanner" and r._field == "devices")'
                       ' |> last() |> group() |> keep(columns: ["_time"])')
-        return strong, max(alive, default=0)
+        return seen, max(alive, default=0)
 
 
     def barn_wifi(devices):
@@ -169,15 +189,15 @@ data:
             ours_seen[mac] = max(seen, ours_seen.get(mac, 0))
         for mac in [m for m, seen in ours_seen.items() if seen < now - OURS_WITHIN]:
             del ours_seen[mac]
-        strong, reported = bluetooth(token)
+        seen, reported = bluetooth(token)
         if now - reported > BLE_STALE:
             return "not judging: no recent Bluetooth record from the barn", quiet_until
         if now - polled > AP_STALE:
             return "not judging: AeroMon hasn't reached the barn access point lately", quiet_until
-        alert, heard = decide(now, strong, ours_seen.values(), quiet_until)
+        alert, heard = decide(now, seen, ours_seen.values(), quiet_until)
         said = ""
         if alert:
-            message = ("Bluetooth close by in %d of the last %d minutes, and none of our devices on the barn WiFi."
+            message = ("A Bluetooth device heard in %d of the last %d minutes, and none of our devices on the barn WiFi."
                        % (heard, WINDOW // 60))
             if not DRY_RUN:
                 fetch(webhook, json.dumps({"title": "Someone at the barn?", "message": message}).encode(),
@@ -226,7 +246,7 @@ spec:
       labels:
         app: barn-visitor
       annotations:
-        checksum/script: "75590b132172bd22"
+        checksum/script: "930146a3916220ae"
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
