@@ -51,6 +51,19 @@ kubectl delete namespace flow-records
 kubectl delete pv nfs-flow-records
 ```
 
+## Policies written from it
+
+Each is a `CiliumNetworkPolicy` named `web-only` at the end of the app's file: `code`, `dir`, `draw`,
+`hatch`, `it-tools`, `pairdrop` and `pdf`. To see what one blocks, on any node:
+
+```sh
+kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble observe --namespace it-tools --verdict DROPPED
+```
+
+That shows only the traffic through that agent's node, so pick the agent on the app's node. To undo a
+policy, revert its commit and then delete it, because Argo CD doesn't prune:
+`kubectl -n it-tools delete ciliumnetworkpolicy web-only`.
+
 ## Turn it off
 
 ```sh

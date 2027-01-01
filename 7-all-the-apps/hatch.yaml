@@ -192,3 +192,47 @@ subjects:
 tunnelRef:
   kind: ClusterTunnel
   name: k8s-cluster-tunnel
+
+---
+# In: the gateway, the tunnel, Gatus and the cluster nodes, on the web port only.
+# The Service's own LoadBalancer address is not in that list, so use hatch.frostbit.in.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  labels: {app: hatch}
+  name: web-only
+  namespace: hatch
+spec:
+  endpointSelector:
+    matchLabels: {app: hatch}
+  ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts:
+    - ports:
+      - {port: "8080", protocol: TCP}
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: cloudflare-operator-system
+        cfargotunnel.com/app: cloudflared
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: gatus
+        app: gatus
+    toPorts:
+    - ports:
+      - {port: "8080", protocol: TCP}
+  # Out: DNS, and HTTPS to the internet for GitHub, PyPI and image registries. Not the home network.
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s-app: kube-dns
+    toPorts:
+    - ports:
+      - {port: "53", protocol: UDP}
+      - {port: "53", protocol: TCP}
+  - toCIDRSet:
+    - cidr: 0.0.0.0/0
+      except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+    toPorts:
+    - ports:
+      - {port: "443", protocol: TCP}
