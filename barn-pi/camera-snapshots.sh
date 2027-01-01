@@ -6,7 +6,7 @@
 
 env_file="${CAMERA_ENV:-/etc/barn-cameras.env}"
 out="${CAMERA_DIR:-/var/www/html}"
-cameras="211 212 213 214"
+cameras="211 212 213 214 215"
 
 # shellcheck source=/dev/null
 . "$env_file" || exit 1

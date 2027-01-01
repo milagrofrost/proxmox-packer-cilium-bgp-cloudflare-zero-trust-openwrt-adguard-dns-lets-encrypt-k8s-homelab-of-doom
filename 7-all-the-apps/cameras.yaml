@@ -1,11 +1,16 @@
-# cameras: the barn's four cameras as one 2x2 live stream, for a TV or a browser.
+# cameras: the barn's five cameras, live: a page for browsers and one picture for the TV.
 #
 # TV (through Screen Hub, /api/show): {"tv": "tcl65", "video": "http://10.10.100.81/grid.m3u8"}
 # Browser: https://cameras.frostbit.in, behind the Cloudflare Access sign-in. It must stay behind it.
 # On the home network and the barn network the stream has no password.
 #
-# ffmpeg runs only while somebody watches. It then pulls each camera's low-resolution substream from
-# the barn, over the router's Tailscale route and the barn Pi.
+# The page plays each camera by itself, with sound, and copies what the camera sends (no re-encoding).
+# The TV's grid.m3u8 is all of them in one silent picture, encoded here.
+# ffmpeg runs only while somebody watches. It then pulls the low-resolution substream from the barn,
+# over the router's Tailscale route and the barn Pi.
+#
+# After changing grid.py or page.html, raise script-version on the Deployment, or the pod keeps the
+# old copy.
 #
 # The "login" Secret comes from Google Secret Manager: cameras-login {"username": ..., "password": ...}.
 # After it changes: kubectl -n cameras rollout restart deploy/deploy
@@ -15,7 +20,7 @@ metadata:
   labels:
     app: cameras
   annotations:
-    catalog.frostbit.in/purpose: "Shows the four barn cameras as one live picture."
+    catalog.frostbit.in/purpose: "Shows the five barn cameras live."
   name: cameras
 ---
 apiVersion: external-secrets.io/v1
@@ -40,7 +45,9 @@ metadata:
   namespace: cameras
 data:
   grid.py: |
-    """The barn's four cameras as one 2x2 live stream (HLS). ffmpeg runs only while somebody is watching."""
+    """The barn's cameras as live streams (HLS): one per camera for the web page, and all of them as one
+    picture for the TV. Each ffmpeg runs only while somebody is watching its stream."""
+    import json
     import os
     import re
     import signal
@@ -52,44 +59,84 @@ data:
     from pathlib import Path
     from urllib.parse import quote
 
-    CAMERAS = os.environ.get("CAMERAS", "192.168.0.211,192.168.0.212,192.168.0.213,192.168.0.214").split(",")
+    CAMERAS = os.environ.get(
+        "CAMERAS", "192.168.0.211,192.168.0.212,192.168.0.213,192.168.0.214,192.168.0.215").split(",")
+    # A camera is named after the end of its address: 192.168.0.215 is "215".
+    IDS = [camera.rsplit(".", 1)[-1] for camera in CAMERAS]
+    # The shape of each sensor. The substream is 704x480 whatever the shape, so the page stretches it back.
+    SHAPES = {"211": 4 / 3, "212": 3 / 2}
     DIRECTORY = Path(os.environ.get("RUNTIME_DIRECTORY", "/tmp/cameras-grid"))
     PORT = int(os.environ.get("PORT", "8090"))
-    IDLE = 60
+    PAGE = Path(__file__).with_name("page.html")
+    IDLE = 30
     CELL = "640:360"
-    lock = threading.Lock()
-    process = None
-    last_request = 0.0
 
 
-    def inputs():
-        if os.environ.get("TEST_PATTERN"):  # no cameras needed, to try the Pi and the TV
-            return ["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10"] * 4
+    def address(camera):
+        """subtype=1 is the camera's low-resolution substream: H.264 video and AAC sound."""
         login = "%s:%s" % (quote(os.environ["CAM_USER"], safe=""), quote(os.environ["CAM_PASS"], safe=""))
-        arguments = []
+        return "rtsp://%s@%s:554/cam/realmonitor?channel=1&subtype=1" % (login, camera)
+
+
+    def rtsp(camera):
+        # timeout is in microseconds.
+        return ["-rtsp_transport", "tcp", "-timeout", "10000000", "-i", address(camera)]
+
+
+    def hls(name):
+        # Segment numbers start at the time, so a restarted stream never repeats one a player has seen.
+        return ["-f", "hls", "-hls_time", "2", "-hls_list_size", "5", "-hls_flags", "delete_segments",
+                "-hls_start_number_source", "epoch",
+                "-hls_segment_filename", str(DIRECTORY / (name + "_%d.ts")), str(DIRECTORY / (name + ".m3u8"))]
+
+
+    def camera_command(number):
+        """One camera as it comes, picture and sound copied, so it costs next to no CPU."""
+        if os.environ.get("TEST_PATTERN"):  # no cameras needed, to try the page
+            source = ["-re", "-f", "lavfi", "-i", "testsrc2=size=704x480:rate=10",
+                      "-re", "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=8000" % (300 + 150 * number)]
+            codecs = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "20", "-c:a", "aac"]
+        else:
+            source = ["-fflags", "+genpts", *rtsp(CAMERAS[number])]
+            codecs = ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]
+        return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *source, *codecs,
+                *hls("cam" + IDS[number])]
+
+
+    def layout(count):
+        """Where each cell goes: as near square as fits, with a short last row centred."""
+        columns = next(c for c in range(1, count + 1) if c * c >= count)
+        rows = -(-count // columns)
+        places = []
+        for n in range(count):
+            row, column = divmod(n, columns)
+            in_row = min(columns, count - row * columns)
+            places.append((column * 640 + (columns - in_row) * 320, row * 360))
+        return columns * 640, rows * 360, places
+
+
+    def grid_command():
+        count = len(CAMERAS)
+        inputs = []
         for camera in CAMERAS:
-            # subtype=1 is the camera's low-resolution substream. timeout is in microseconds.
-            arguments += ["-rtsp_transport", "tcp", "-timeout", "10000000", "-i",
-                          "rtsp://%s@%s:554/cam/realmonitor?channel=1&subtype=1" % (login, camera)]
-        return arguments
-
-
-    def command():
+            if os.environ.get("TEST_PATTERN"):
+                inputs += ["-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10"]
+            else:
+                inputs += rtsp(camera)
+        width, height, places = layout(count)
         cells = "".join(
-            "[%d:v]fps=10,scale=%s:force_original_aspect_ratio=decrease,pad=%s:-1:-1,setsar=1[c%d];" % (n, CELL, CELL, n)
-            for n in range(4))
-        grid = "[c0][c1][c2][c3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,format=yuv420p[grid]"
-        return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *inputs(),
+            "[%d:v]fps=10,scale=%s:force_original_aspect_ratio=decrease,pad=%s:-1:-1,setsar=1[c%d];"
+            % (n, CELL, CELL, n) for n in range(count))
+        # Padded to 16:9, so a TV shows it without stretching.
+        frame_width = max(width, height * 16 // 9)
+        frame_height = max(height, width * 9 // 16)
+        grid = "%sxstack=inputs=%d:layout=%s:fill=black,pad=%d:%d:-1:-1,format=yuv420p[grid]" % (
+            "".join("[c%d]" % n for n in range(count)), count,
+            "|".join("%d_%d" % place for place in places), frame_width, frame_height)
+        return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *inputs,
                 "-filter_complex", cells + grid, "-map", "[grid]",
-                "-c:v", "libx264", "-preset", "veryfast", "-b:v", "2M", "-maxrate", "2500k", "-bufsize", "4M",
-                "-g", "20", "-keyint_min", "20", "-sc_threshold", "0",
-                "-f", "hls", "-hls_time", "2", "-hls_list_size", "5", "-hls_flags", "delete_segments",
-                str(DIRECTORY / "grid.m3u8")]
-
-
-    def clear():
-        for path in DIRECTORY.glob("grid*"):
-            path.unlink(missing_ok=True)
+                "-c:v", "libx264", "-preset", "veryfast", "-b:v", "2500k", "-maxrate", "3M", "-bufsize", "5M",
+                "-g", "20", "-keyint_min", "20", "-sc_threshold", "0", *hls("grid")]
 
 
     def redact(text):
@@ -97,40 +144,60 @@ data:
         return re.sub(r"rtsp://[^ ]*@", "rtsp://***@", text)
 
 
-    def log(running):
+    def log(name, running):
         for text in running.stderr:
-            print(redact(text.rstrip()), file=sys.stderr, flush=True)
+            print("%s: %s" % (name, redact(text.rstrip())), file=sys.stderr, flush=True)
 
 
-    def watch():
-        """Start ffmpeg if it isn't running (also after it failed, for example when a camera dropped)."""
-        global process, last_request
-        with lock:
-            last_request = time.time()
-            if process is None or process.poll() is not None:
-                clear()
-                process = subprocess.Popen(command(), stderr=subprocess.PIPE, text=True, errors="replace")
-                threading.Thread(target=log, args=(process,), daemon=True).start()
+    class Stream:
+        def __init__(self, name, command):
+            self.name = name
+            self.command = command
+            self.lock = threading.Lock()
+            self.process = None
+            self.last_request = 0.0
+
+        def clear(self):
+            for pattern in (self.name + ".m3u8*", self.name + "_*.ts"):
+                for path in DIRECTORY.glob(pattern):
+                    path.unlink(missing_ok=True)
+
+        def watch(self):
+            """Start ffmpeg if it isn't running (also after it failed, for example when a camera dropped)."""
+            with self.lock:
+                self.last_request = time.time()
+                if self.process is None or self.process.poll() is not None:
+                    self.clear()
+                    self.process = subprocess.Popen(
+                        self.command(), stderr=subprocess.PIPE, text=True, errors="replace")
+                    threading.Thread(target=log, args=(self.name, self.process), daemon=True).start()
+
+        def stop_if_idle(self):
+            with self.lock:
+                if self.process and time.time() - self.last_request > IDLE:
+                    self.process.terminate()
+                    try:
+                        self.process.wait(10)
+                    except subprocess.TimeoutExpired:
+                        self.process.kill()
+                    self.process = None
+                    self.clear()
+
+
+    STREAMS = {"cam" + name: Stream("cam" + name, lambda n=n: camera_command(n)) for n, name in enumerate(IDS)}
+    STREAMS["grid"] = Stream("grid", grid_command)
 
 
     def stop_when_idle():
-        global process
         while True:
             time.sleep(5)
-            with lock:
-                if process and time.time() - last_request > IDLE:
-                    process.terminate()
-                    try:
-                        process.wait(10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                    process = None
-                    clear()
+            for stream in STREAMS.values():
+                stream.stop_if_idle()
 
 
-    PAGE = (b'<!doctype html><meta name=viewport content="width=device-width"><title>Barn cameras</title>'
-            b'<body style="margin:0;background:#000"><video src=grid.m3u8 controls autoplay muted playsinline '
-            b'style="width:100%;height:100vh"></video>')
+    def page():
+        cameras = [{"id": name, "shape": SHAPES.get(name, 16 / 9)} for name in IDS]
+        return PAGE.read_bytes().replace(b"__CAMERAS__", json.dumps(cameras).encode())
 
 
     class Handler(BaseHTTPRequestHandler):
@@ -139,10 +206,11 @@ data:
             if name == "health":  # for the readiness probe: must not start ffmpeg
                 return self.reply(b"ok", "text/plain")
             if name == "":
-                return self.reply(PAGE, "text/html")
-            if not re.fullmatch(r"grid\.m3u8|grid\d+\.ts", name):
+                return self.reply(page(), "text/html; charset=utf-8")
+            match = re.fullmatch(r"(grid|cam\d+)(\.m3u8|_\d+\.ts)", name)
+            if not match or match[1] not in STREAMS:
                 return self.send_error(404)
-            watch()
+            STREAMS[match[1]].watch()
             path = DIRECTORY / name
             for _ in range(100):  # the first playlist takes a few seconds to appear
                 if path.exists() or not name.endswith(".m3u8"):
@@ -159,8 +227,11 @@ data:
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):  # the player stopped waiting
+                pass
 
         def log_message(self, *args):
             pass
@@ -172,6 +243,350 @@ data:
         threading.Thread(target=stop_when_idle, daemon=True).start()
         print("serving on port %d" % PORT, file=sys.stderr, flush=True)
         ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+  page.html: |
+    <!doctype html>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <title>Barn cameras</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+             background: #000; color: #eee; font: 14px system-ui, sans-serif; }
+      header { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 6px 8px;
+               background: #151515; }
+      button, select { font: inherit; color: inherit; background: #2a2a2a; border: 1px solid #444;
+                       border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+      button[aria-pressed="true"] { background: #2563eb; border-color: #2563eb; }
+      #chips { display: flex; flex-wrap: wrap; gap: 6px; }
+      label { display: flex; gap: 6px; align-items: center; }
+      input[type=range] { width: 90px; }
+      main { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+      .tile { position: absolute; background: #0b0b0b; overflow: hidden; cursor: zoom-in; }
+      .tile.max { cursor: zoom-out; }
+      .tile.listening { outline: 3px solid #22c55e; outline-offset: -3px; }
+      /* The box has the sensor's shape, and the picture is stretched to fill it. */
+      .picture { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+      video { width: 100%; height: 100%; object-fit: fill; display: block; }
+      .bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; gap: 6px; align-items: center;
+             padding: 14px 6px 6px; background: linear-gradient(transparent, #000c); }
+      .name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+              text-shadow: 0 0 3px #000; }
+      .dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: #eab308; }
+      .live .dot { background: #22c55e; }
+      .down .dot { background: #ef4444; }
+      .bar button { background: #000a; padding: 2px 7px; }
+      .bar button.on { background: #16a34a; }
+      .small .bar .extra { display: none; }
+      .note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+              color: #999; pointer-events: none; }
+      .live .note { display: none; }
+      #empty { display: none; padding: 40px; text-align: center; color: #999; }
+    </style>
+
+    <header>
+      <div id="chips" role="group" aria-label="Cameras shown"></div>
+      <label>Sound <select id="sound"></select></label>
+      <label id="volumeLabel">Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+      <label>Columns <select id="columns">
+        <option value="0">Auto</option><option>1</option><option>2</option><option>3</option>
+      </select></label>
+      <button id="others" aria-pressed="true" title="Keep the other cameras beside a maximized one">Thumbnails</button>
+      <button id="full">Full screen</button>
+    </header>
+    <main><div id="empty">No cameras selected. Pick one above.</div></main>
+
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js"
+            integrity="sha256-maQwL8IULTbCIas0qIoIBO/h9GcLRCDajipxL0932Fo=" crossorigin="anonymous"></script>
+    <script>
+    "use strict";
+    const CAMERAS = __CAMERAS__;
+    const KEY = "barn-cameras";
+    const $ = id => document.getElementById(id);
+    const main = document.querySelector("main");
+
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+    const settings = { hidden: [], names: {}, columns: 0, volume: 1, others: true, ...saved };
+    const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch (e) {} };
+
+    let maximized = null;   // camera id
+    let listening = null;   // camera id. Never saved: browsers only allow sound after a click.
+    let beforeMax = null;   // what was playing before a camera was maximized
+
+    const cameras = CAMERAS.map((c, i) => ({ ...c, number: i + 1, playing: false }));
+    const byId = id => cameras.find(c => c.id === id);
+    const nameOf = c => settings.names[c.id] || "Camera " + c.number;
+    const shown = () => cameras.filter(c => !settings.hidden.includes(c.id));
+
+    function button(text, title, onClick, extra) {
+      const b = document.createElement("button");
+      b.textContent = text;
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      if (extra) b.className = "extra";
+      b.addEventListener("click", e => { e.stopPropagation(); onClick(); });
+      return b;
+    }
+
+    for (const c of cameras) {
+      c.tile = document.createElement("div");
+      c.tile.className = "tile";
+      c.picture = document.createElement("div");
+      c.picture.className = "picture";
+      c.video = document.createElement("video");
+      c.video.muted = true;
+      c.video.autoplay = true;
+      c.video.playsInline = true;
+      c.picture.append(c.video);
+      const note = document.createElement("div");
+      note.className = "note";
+      note.textContent = "connecting…";
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      c.label = document.createElement("span");
+      c.label.className = "name";
+      c.speaker = button("🔇", "Listen to this camera", () => listen(listening === c.id ? null : c.id));
+      bar.append(dot, c.label, c.speaker,
+        button("📷", "Save a picture", () => snapshot(c), true),
+        button("✏️", "Rename", () => rename(c), true),
+        button("⛶", "Maximize", () => maximize(maximized === c.id ? null : c.id), true));
+      c.tile.append(c.picture, note, bar);
+      c.tile.addEventListener("click", () => maximize(maximized === c.id ? null : c.id));
+      main.append(c.tile);
+
+      c.chip = button("", "Show or hide", () => toggle(c));
+      $("chips").append(c.chip);
+    }
+
+    /* ---- playing ---- */
+
+    function start(c) {
+      stop(c);
+      c.playing = true;
+      c.since = Date.now();
+      c.position = 0;
+      c.moved = 0;
+      const url = "cam" + c.id + ".m3u8";
+      const native = c.video.canPlayType("application/vnd.apple.mpegurl");
+      const apple = navigator.vendor.startsWith("Apple");
+      if (window.Hls && Hls.isSupported() && !(native && apple)) {
+        c.hls = new Hls({ liveSyncDurationCount: 2, manifestLoadingTimeOut: 25000 });
+        c.hls.loadSource(url);
+        c.hls.attachMedia(c.video);
+        c.hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) c.failed = true; });
+      } else {
+        c.video.src = url;
+      }
+      play(c);
+    }
+
+    function play(c) {
+      c.video.muted = listening !== c.id;
+      c.video.volume = settings.volume;
+      c.video.play().catch(() => {
+        // The browser refused sound without a click: carry on silently.
+        if (!c.video.muted) { listening = null; c.video.muted = true; update(); c.video.play().catch(() => {}); }
+      });
+    }
+
+    function stop(c) {
+      c.playing = false;
+      c.failed = false;
+      if (c.hls) { c.hls.destroy(); c.hls = null; }
+      c.video.removeAttribute("src");
+      c.video.load();
+      c.tile.classList.remove("live", "down");
+    }
+
+    // Only what is on screen streams, which also spares the barn's internet. A background tab keeps
+    // just the camera you are listening to.
+    function wanted(c) {
+      if (document.hidden) return listening === c.id;
+      if (maximized) return maximized === c.id || listening === c.id || (settings.others && shown().includes(c));
+      return shown().includes(c);
+    }
+
+    // Restart a stream that failed or stopped moving.
+    setInterval(() => {
+      const now = Date.now();
+      for (const c of cameras.filter(c => c.playing)) {
+        if (c.video.currentTime !== c.position) {
+          c.position = c.video.currentTime;
+          c.moved = now;
+          c.tile.classList.add("live");
+          c.tile.classList.remove("down");
+          continue;
+        }
+        const quiet = now - (c.moved || c.since);
+        if (quiet > 6000) c.tile.classList.remove("live");
+        if (quiet > (c.moved ? 15000 : 30000) || (c.failed && now - c.since > 5000)) {
+          start(c);
+          c.tile.classList.add("down");
+        } else if (c.video.paused) {
+          play(c);
+        }
+      }
+    }, 1000);
+
+    /* ---- choosing ---- */
+
+    function listen(id) {
+      listening = id;
+      update();
+    }
+
+    function maximize(id) {
+      if (id && !maximized) beforeMax = listening;
+      maximized = id;
+      listening = id || beforeMax;
+      if (listening && !id && !shown().includes(byId(listening))) listening = null;
+      update();
+    }
+
+    function toggle(c) {
+      const at = settings.hidden.indexOf(c.id);
+      if (at < 0) settings.hidden.push(c.id); else settings.hidden.splice(at, 1);
+      if (at < 0) {
+        if (listening === c.id) listening = null;
+        if (maximized === c.id) maximized = null;
+      }
+      save();
+      update();
+    }
+
+    function rename(c) {
+      const name = prompt("Name for this camera (saved in this browser)", nameOf(c));
+      if (name === null) return;
+      settings.names[c.id] = name.trim().slice(0, 40);
+      save();
+      update();
+    }
+
+    function snapshot(c) {
+      if (!c.video.videoWidth) return;
+      const canvas = document.createElement("canvas");
+      canvas.height = c.video.videoHeight;
+      canvas.width = Math.round(canvas.height * c.shape);
+      canvas.getContext("2d").drawImage(c.video, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(blob => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = nameOf(c) + " " + new Date().toISOString().slice(0, 19).replace(/:/g, "-") + ".jpg";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }, "image/jpeg", 0.92);
+    }
+
+    /* ---- drawing ---- */
+
+    function place(c, x, y, w, h) {
+      Object.assign(c.tile.style, { display: "", left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+      const width = Math.min(w, h * c.shape);
+      c.picture.style.width = width + "px";
+      c.picture.style.height = width / c.shape + "px";
+      c.tile.classList.toggle("small", w < 260);
+    }
+
+    // Equal cells in rows, a short last row centred. Auto picks the columns that give the biggest picture.
+    function grid(list, W, H) {
+      const n = list.length;
+      const size = columns => {
+        const w = W / columns, h = H / Math.ceil(n / columns);
+        return Math.min(w, h * 16 / 9);
+      };
+      let columns = Math.min(settings.columns, n);
+      if (!columns) {
+        columns = 1;
+        for (let k = 2; k <= n; k++) if (size(k) > size(columns) + 0.5) columns = k;
+      }
+      const rows = Math.ceil(n / columns);
+      const w = W / columns, h = Math.min(H / rows, w * 3 / 4);
+      const top = (H - h * rows) / 2;
+      list.forEach((c, i) => {
+        const row = Math.floor(i / columns);
+        const inRow = Math.min(columns, n - row * columns);
+        place(c, (W - inRow * w) / 2 + (i % columns) * w, top + row * h, w, h);
+      });
+    }
+
+    function draw() {
+      const W = main.clientWidth, H = main.clientHeight;
+      for (const c of cameras) {
+        c.tile.style.display = "none";
+        c.tile.classList.toggle("max", maximized === c.id);
+      }
+      const list = shown();
+      $("empty").style.display = list.length || maximized ? "none" : "block";
+      if (maximized) {
+        const rest = settings.others ? list.filter(c => c.id !== maximized) : [];
+        const wide = W >= H;
+        const strip = rest.length ? (wide ? Math.min(W * 0.18, H / rest.length * 1.6)
+                                          : Math.min(H * 0.18, W / rest.length / 1.4)) : 0;
+        place(byId(maximized), 0, 0, wide ? W - strip : W, wide ? H : H - strip);
+        rest.forEach((c, i) => wide
+          ? place(c, W - strip, i * H / rest.length, strip, H / rest.length)
+          : place(c, i * W / rest.length, H - strip, W / rest.length, strip));
+      } else if (list.length) {
+        grid(list, W, H);
+      }
+    }
+
+    function update() {
+      for (const c of cameras) {
+        c.label.textContent = nameOf(c);
+        c.chip.textContent = c.number + " · " + nameOf(c);
+        c.chip.setAttribute("aria-pressed", !settings.hidden.includes(c.id));
+        const heard = listening === c.id;
+        c.speaker.textContent = heard ? "🔊" : "🔇";
+        c.speaker.classList.toggle("on", heard);
+        c.tile.classList.toggle("listening", heard);
+        if (wanted(c)) {
+          if (!c.playing) start(c); else play(c);
+        } else if (c.playing) {
+          stop(c);
+        }
+      }
+      $("sound").replaceChildren(new Option("Off", ""), ...cameras
+        .filter(c => shown().includes(c) || c.id === maximized)
+        .map(c => new Option(nameOf(c), c.id)));
+      $("sound").value = listening || "";
+      $("others").setAttribute("aria-pressed", settings.others);
+      draw();
+    }
+
+    $("sound").addEventListener("change", e => listen(e.target.value || null));
+    $("columns").value = settings.columns;
+    $("columns").addEventListener("change", e => { settings.columns = +e.target.value; save(); draw(); });
+    $("volume").value = settings.volume;
+    $("volume").addEventListener("input", e => {
+      settings.volume = +e.target.value;
+      save();
+      for (const c of cameras) c.video.volume = settings.volume;
+    });
+    // iPhones leave the volume to the side buttons.
+    const probe = document.createElement("video");
+    probe.volume = 0.5;
+    if (probe.volume !== 0.5) $("volumeLabel").hidden = true;
+    $("others").addEventListener("click", () => { settings.others = !settings.others; save(); update(); });
+    $("full").addEventListener("click", () => {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+    });
+    if (!document.documentElement.requestFullscreen) $("full").hidden = true;
+    document.addEventListener("keydown", e => {
+      if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT/.test(e.target.tagName)) return;
+      const c = cameras[+e.key - 1];
+      if (c) maximize(maximized === c.id ? null : c.id);
+      else if (e.key === "Escape" || e.key === "0") maximize(null);
+      else if (e.key === "m") listen(listening ? null : maximized);
+      else if (e.key === "f") $("full").click();
+    });
+    document.addEventListener("visibilitychange", update);
+    new ResizeObserver(draw).observe(main);
+    update();
+    </script>
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -187,6 +602,7 @@ spec:
   template:
     metadata:
       labels: {app: cameras}
+      annotations: {script-version: "2"}
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 1000}
