@@ -4,6 +4,9 @@
 # Browser: https://cameras.frostbit.in, behind the Cloudflare Access sign-in. It must stay behind it.
 # On the home network and the barn network the stream has no password.
 #
+# https://cameras.frostbit.in/home is the same page for the cameras at the house: the garage (a Tapo).
+# The TV's grid.m3u8 leaves it out.
+#
 # The page plays each camera by itself, with sound, and copies what the camera sends (no re-encoding).
 # The TV's grid.m3u8 is all of them in one silent picture, encoded here.
 # ffmpeg runs only while somebody watches. It then pulls the low-resolution substream from the barn,
@@ -14,14 +17,16 @@
 #
 # The "login" Secret comes from Google Secret Manager: cameras-login {"username": ..., "password": ...}.
 # The Tapo (216) has its own camera account, set in the Tapo app: cameras-tapo-login, same shape.
-# After either changes: kubectl -n cameras rollout restart deploy/deploy
+# The garage camera's account is cameras-garage-login, same shape. It is the same account as Screen
+# Hub's garage-camera Secret. On the home and barn networks the garage stream has no password either.
+# After any of them changes: kubectl -n cameras rollout restart deploy/deploy
 apiVersion: v1
 kind: Namespace
 metadata:
   labels:
     app: cameras
   annotations:
-    catalog.frostbit.in/purpose: "Shows the six barn cameras live."
+    catalog.frostbit.in/purpose: "Shows the six barn cameras and the garage camera live."
   name: cameras
 ---
 apiVersion: external-secrets.io/v1
@@ -52,6 +57,20 @@ spec:
   dataFrom:
   - extract: {key: cameras-tapo-login}
 ---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: cameras}
+  name: garage-login
+  namespace: cameras
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: garage-login, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: cameras-garage-login}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -76,12 +95,16 @@ data:
 
     CAMERAS = os.environ.get(
         "CAMERAS", "192.168.0.211,192.168.0.212,192.168.0.213,192.168.0.214,192.168.0.215,192.168.0.216").split(",")
+    # The cameras at the house, on their own page (/home) and not in the TV's picture.
+    HOME = os.environ.get("HOME_CAMERAS", "10.10.101.164").split(",")
+    EVERY = CAMERAS + HOME
     # A camera is named after the end of its address: 192.168.0.215 is "215".
-    IDS = [camera.rsplit(".", 1)[-1] for camera in CAMERAS]
+    IDS = [camera.rsplit(".", 1)[-1] for camera in EVERY]
+    NAMES = {"164": "Garage"}
     # The shape of each sensor. The substream is 704x480 whatever the shape, so the page stretches it back.
     SHAPES = {"211": 4 / 3, "212": 3 / 2}
     # Tapo cameras use other stream addresses, and their sound is not AAC.
-    TAPO = {"216"}
+    TAPO = {"216", "164"}
     DIRECTORY = Path(os.environ.get("RUNTIME_DIRECTORY", "/tmp/cameras-grid"))
     PORT = int(os.environ.get("PORT", "8090"))
     PAGE = Path(__file__).with_name("page.html")
@@ -90,11 +113,14 @@ data:
 
 
     def address(camera):
-        """The camera's low-resolution substream: subtype=1, or stream2 on a Tapo."""
+        """The camera's low-resolution substream: subtype=1, or stream2 on a Tapo. A camera at the
+        house is on the local network, so it gives its full picture, stream1."""
         tapo = camera.rsplit(".", 1)[-1] in TAPO
         user, password = ("TAPO_USER", "TAPO_PASS") if tapo else ("CAM_USER", "CAM_PASS")
-        login = "%s:%s" % (quote(os.environ[user], safe=""), quote(os.environ[password], safe=""))
-        path = "stream2" if tapo else "cam/realmonitor?channel=1&subtype=1"
+        if camera in HOME:
+            user, password = "GARAGE_USER", "GARAGE_PASS"
+        login = "%s:%s" % (quote(os.environ.get(user, ""), safe=""), quote(os.environ.get(password, ""), safe=""))
+        path = "stream1" if camera in HOME else "stream2" if tapo else "cam/realmonitor?channel=1&subtype=1"
         return "rtsp://%s@%s:554/%s" % (login, camera, path)
 
 
@@ -118,7 +144,7 @@ data:
                       "-re", "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=8000" % (300 + 150 * number)]
             codecs = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "20", "-c:a", "aac"]
         else:
-            source = ["-fflags", "+genpts", *rtsp(CAMERAS[number])]
+            source = ["-fflags", "+genpts", *rtsp(EVERY[number])]
             codecs = ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]
             if IDS[number] in TAPO:
                 codecs += ["-c:a", "aac"]
@@ -218,9 +244,11 @@ data:
                 stream.stop_if_idle()
 
 
-    def page():
-        cameras = [{"id": name, "shape": SHAPES.get(name, 16 / 9)} for name in IDS]
-        return PAGE.read_bytes().replace(b"__CAMERAS__", json.dumps(cameras).encode())
+    def page(shown, title):
+        cameras = [{"id": name, "shape": SHAPES.get(name, 16 / 9), "name": NAMES.get(name)}
+                   for name in (camera.rsplit(".", 1)[-1] for camera in shown)]
+        return (PAGE.read_bytes().replace(b"__CAMERAS__", json.dumps(cameras).encode())
+                .replace(b"__TITLE__", title.encode()))
 
 
     class Handler(BaseHTTPRequestHandler):
@@ -229,7 +257,9 @@ data:
             if name == "health":  # for the readiness probe: must not start ffmpeg
                 return self.reply(b"ok", "text/plain")
             if name == "":
-                return self.reply(page(), "text/html; charset=utf-8")
+                return self.reply(page(CAMERAS, "Barn cameras"), "text/html; charset=utf-8")
+            if name == "home":  # no trailing slash: the page asks for its streams relative to itself
+                return self.reply(page(HOME, "Home cameras"), "text/html; charset=utf-8")
             match = re.fullmatch(r"(grid|cam\d+)(\.m3u8|_\d+\.ts)", name)
             if not match or match[1] not in STREAMS:
                 return self.send_error(404)
@@ -270,7 +300,7 @@ data:
     <!doctype html>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Barn cameras</title>
+    <title>__TITLE__</title>
     <style>
       * { box-sizing: border-box; }
       body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
@@ -338,7 +368,7 @@ data:
 
     const cameras = CAMERAS.map((c, i) => ({ ...c, number: i + 1, playing: false }));
     const byId = id => cameras.find(c => c.id === id);
-    const nameOf = c => settings.names[c.id] || "Camera " + c.number;
+    const nameOf = c => settings.names[c.id] || c.name || "Camera " + c.number;
     const shown = () => cameras.filter(c => !settings.hidden.includes(c.id));
 
     function button(text, title, onClick, extra) {
@@ -625,7 +655,7 @@ spec:
   template:
     metadata:
       labels: {app: cameras}
-      annotations: {script-version: "3"}
+      annotations: {script-version: "4"}
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 1000}
@@ -645,6 +675,11 @@ spec:
           valueFrom: {secretKeyRef: {name: tapo-login, key: username}}
         - name: TAPO_PASS
           valueFrom: {secretKeyRef: {name: tapo-login, key: password}}
+        # Optional: without it the barn cameras still work.
+        - name: GARAGE_USER
+          valueFrom: {secretKeyRef: {name: garage-login, key: username, optional: true}}
+        - name: GARAGE_PASS
+          valueFrom: {secretKeyRef: {name: garage-login, key: password, optional: true}}
         ports:
         - {containerPort: 8090}
         readinessProbe:
