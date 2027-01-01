@@ -23,7 +23,7 @@ To change it, open [`diagram.excalidraw`](diagram.excalidraw) in Excalidraw, the
 Merging does not deploy the Pi: run **Deploy barn Pi** in Semaphore, or the commands under Quick start.
 The access point, radios, router and switch are set up by hand.
 
-Away from home, the cameras are at `cameras.frostbit.in`, behind the Google sign-in.
+Away from home, the cameras are at `cameras.frostbit.in`, behind the Google sign-in. The garage camera at the house is on `cameras.frostbit.in/home`.
 
 Not covered yet: nothing alerts about a visitor, no video is kept (each snapshot replaces the last), and
 nothing watches the R7000 or the `.11` radio. No nightly check compares the Pi with the repo.
