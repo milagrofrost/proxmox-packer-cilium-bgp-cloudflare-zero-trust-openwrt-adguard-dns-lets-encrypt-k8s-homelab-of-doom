@@ -1,0 +1,229 @@
+# Says when someone who isn't one of us may be at the barn: Bluetooth close by, and none of our own
+# devices on the barn's WiFi. Once a minute it reads the barn Pi's Bluetooth record from InfluxDB and the
+# barn access point's clients from AeroMon, and calls a Home Assistant webhook.
+#
+# An alert needs 3 of the last 10 minutes at -70 dBm or stronger, and none of our devices on the barn
+# WiFi in the last 15 minutes. One alert, then quiet for an hour. It doesn't judge when the barn's
+# Bluetooth rows or AeroMon's last poll of the barn access point are old: with the link down, our own
+# phones would look absent. A visit during an outage doesn't alert.
+#
+# AeroMon only keeps each device's latest access point, so the job remembers barn sightings itself. Just
+# after a restart it has none: a phone that has just left the barn could cause one alert.
+#
+# It starts by only logging (DRY_RUN below). See what it would have sent with
+#   kubectl -n barn-visitor logs deploy/deploy
+# The log goes when the pod is replaced. Set DRY_RUN to "false" to send.
+#
+# The settings come from Google Secret Manager, barn-visitor-settings (see argocd/external-secrets). They
+# are private: device addresses never go in this repo. One JSON object:
+#   {"token": "<read-only InfluxDB token for the speedtest bucket>",
+#    "devices": "<WiFi addresses of our own devices, as AeroMon shows them, separated by spaces>",
+#    "webhook": "http://service.homeass.svc.cluster.local:8123/api/webhook/<WEBHOOK_ID>"}
+# Until it exists the pod waits and says so. A change is picked up within a few minutes, with no restart.
+# The token:
+#   kubectl -n influxdb exec deploy/deploy -- sh -c 'influx auth create --org homelab --description barn-visitor --read-bucket "$(influx bucket list --org homelab --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --name speedtest --hide-headers | cut -f1)" --token "$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN"'
+#
+# The Home Assistant automation lives in Home Assistant. Add this, with a long random WEBHOOK_ID and the
+# notify entity that reaches you:
+#   - id: barn_visitor
+#     alias: Barn visitor
+#     triggers:
+#     - {trigger: webhook, webhook_id: WEBHOOK_ID, allowed_methods: [POST], local_only: true}
+#     actions:
+#     - action: notify.send_message
+#       target: {entity_id: NOTIFY_ENTITY}
+#       data: {title: '{{ trigger.json.title }}', message: '{{ trigger.json.message }}'}
+#
+# The script is read when the pod starts. After changing it, change checksum/script below too
+# (the tests say what to): that replaces the pod.
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app: barn-visitor
+  annotations:
+    catalog.frostbit.in/purpose: "Notifies when Bluetooth is close at the barn and none of our devices are on its WiFi."
+  name: barn-visitor
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: barn-visitor}
+  name: settings
+  namespace: barn-visitor
+spec:
+  refreshInterval: 5m
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: settings, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: barn-visitor-settings}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: barn-visitor
+  name: script
+  namespace: barn-visitor
+data:
+  watch.py: |
+    import csv, io, json, os, time, urllib.request
+    from datetime import datetime
+
+    INFLUX = os.environ.get("INFLUX_URL", "http://service.influxdb.svc.cluster.local:8086")
+    AEROMON = os.environ.get("AEROMON_URL", "http://service.aeromon.svc.cluster.local")
+    SETTINGS = os.environ.get("SETTINGS_DIR", "/settings")
+    DRY_RUN = os.environ.get("DRY_RUN", "true").lower() != "false"
+    BARN_AP = os.environ.get("BARN_AP", "192.168.0.121")
+
+    STRONG_DBM = -70
+    NEEDED, WINDOW = 3, 10 * 60  # minutes heard, out of the last ten
+    OURS_WITHIN = 15 * 60
+    QUIET = 60 * 60
+    BLE_STALE, AP_STALE = 5 * 60, 3 * 60
+
+
+    def decide(now, strong, ours_seen, quiet_until):
+        """strong: times of the minutes with close Bluetooth. ours_seen: when our devices were last
+        on the barn WiFi. Returns (alert, minutes heard)."""
+        heard = len({t for t in strong if now - WINDOW < t <= now})
+        ours = any(now - OURS_WITHIN <= t for t in ours_seen)
+        return heard >= NEEDED and not ours and now >= quiet_until, heard
+
+
+    def setting(name):
+        try:
+            with open(os.path.join(SETTINGS, name)) as f:
+                return f.read().strip()
+        except FileNotFoundError:
+            return ""
+
+
+    def fetch(url, data=None, headers={}):
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=20) as r:
+            return r.read().decode()
+
+
+    def times(token, flux):
+        """The _time of each row a Flux query returns, as seconds."""
+        text = fetch(INFLUX + "/api/v2/query?org=homelab", flux.encode(), {
+            "Authorization": "Token " + token, "Content-Type": "application/vnd.flux",
+            "Accept": "application/csv"})
+        found, column = [], None
+        for row in csv.reader(io.StringIO(text)):
+            if "_time" in row:
+                column = row.index("_time")
+            elif column is not None and len(row) > column and row[column]:
+                found.append(datetime.fromisoformat(row[column].replace("Z", "+00:00")).timestamp())
+        return found
+
+
+    def bluetooth(token):
+        """(times of close minutes, when the watcher last reported)"""
+        start = 'from(bucket: "speedtest") |> range(start: -%ds)' % WINDOW
+        strong = times(token, start + ' |> filter(fn: (r) => r._measurement == "ble_seen" and r._field == "rssi_max"'
+                       ' and r._value >= %d) |> group() |> keep(columns: ["_time"])' % STRONG_DBM)
+        alive = times(token, start + ' |> filter(fn: (r) => r._measurement == "ble_scanner" and r._field == "devices")'
+                      ' |> last() |> group() |> keep(columns: ["_time"])')
+        return strong, max(alive, default=0)
+
+
+    def barn_wifi(devices):
+        """(when each of our devices was last on the barn access point, when AeroMon last reached it)"""
+        summary = json.loads(fetch(AEROMON + "/api/summary"))
+        polled = max((a.get("last_ok") or 0 for a in summary["aps"] if a["ip"] == BARN_AP), default=0)
+        clients = json.loads(fetch(AEROMON + "/api/clients"))
+        ours = [c["last_seen"] for c in clients
+                if c["mac"].lower() in devices and c.get("ap_ip") == BARN_AP and c.get("last_seen")]
+        return ours, polled
+
+
+    def check(now, quiet_until, ours_seen):
+        """One look. Returns (what to say, the new quiet_until). ours_seen keeps the barn sightings of our
+        devices: AeroMon only has each one's latest access point, so a phone that has gone on to one at
+        the house no longer shows it was at the barn."""
+        token, webhook = setting("token"), setting("webhook")
+        devices = set(setting("devices").lower().split())
+        if not (token and webhook and devices):
+            return "not set up: the barn-visitor-settings secret is missing or incomplete", quiet_until
+        ours, polled = barn_wifi(devices)
+        ours_seen.update(ours)
+        ours_seen.difference_update({t for t in ours_seen if t < now - OURS_WITHIN})
+        strong, reported = bluetooth(token)
+        if now - reported > BLE_STALE:
+            return "not judging: no recent Bluetooth record from the barn", quiet_until
+        if now - polled > AP_STALE:
+            return "not judging: AeroMon hasn't reached the barn access point lately", quiet_until
+        alert, heard = decide(now, strong, ours_seen, quiet_until)
+        if not alert:
+            return "", quiet_until
+        message = ("Bluetooth close by in %d of the last %d minutes, and none of our devices on the barn WiFi."
+                   % (heard, WINDOW // 60))
+        if not DRY_RUN:
+            fetch(webhook, json.dumps({"title": "Someone at the barn?", "message": message}).encode(),
+                  {"Content-Type": "application/json"})
+        return ("would send: " if DRY_RUN else "sent: ") + message, now + QUIET
+
+
+    def main():
+        print("watching; DRY_RUN is %s" % DRY_RUN, flush=True)
+        quiet_until, last, ours_seen = 0, "", set()
+        while True:
+            try:
+                said, quiet_until = check(time.time(), quiet_until, ours_seen)
+            except Exception as error:  # the next minute tries again
+                said = "failed: %s" % type(error).__name__
+            if said and (said != last or said.startswith(("sent", "would"))):
+                print(time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), said, flush=True)
+            last = said
+            time.sleep(60)
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: barn-visitor
+  name: deploy
+  namespace: barn-visitor
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: barn-visitor}
+  template:
+    metadata:
+      labels:
+        app: barn-visitor
+      annotations:
+        checksum/script: "30360d604ff58bd4"
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+      - name: watch
+        image: docker.io/library/python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+        command: ["python", "/script/watch.py"]
+        env:
+        - {name: DRY_RUN, value: "true"}
+        resources:
+          requests: {cpu: 5m, memory: 32Mi}
+          limits: {memory: 128Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {mountPath: /script, name: script, readOnly: true}
+        - {mountPath: /settings, name: settings, readOnly: true}
+      volumes:
+      - name: script
+        configMap:
+          name: script
+      - name: settings
+        secret:
+          secretName: settings
+          optional: true
