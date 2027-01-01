@@ -119,3 +119,34 @@ subjects:
 tunnelRef:
   kind: ClusterTunnel
   name: k8s-cluster-tunnel
+
+---
+# In: the gateway, the tunnel, Gatus and the cluster nodes, on the web port only.
+# The Service's own LoadBalancer address is not in that list, so use draw.frostbit.in.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  labels: {app: draw}
+  name: web-only
+  namespace: draw
+spec:
+  endpointSelector:
+    matchLabels: {app: draw}
+  ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts:
+    - ports:
+      - {port: "80", protocol: TCP}
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: cloudflare-operator-system
+        cfargotunnel.com/app: cloudflared
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: gatus
+        app: gatus
+    toPorts:
+    - ports:
+      - {port: "80", protocol: TCP}
+  # Nothing out. The empty rule is what turns the block on.
+  egress:
+  - {}
