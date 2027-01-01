@@ -357,7 +357,7 @@ data:
         {
           "id": 1,
           "type": "state-timeline",
-          "title": "What the rule saw (red lines mark alerts, sent or only logged)",
+          "title": "What the rule saw: grey quiet, green a visit of ours, red none of ours (red lines mark alerts, sent or only logged)",
           "gridPos": {
             "h": 5,
             "w": 24,
@@ -412,6 +412,14 @@ data:
                   {
                     "color": "#3a3f4b",
                     "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  },
+                  {
+                    "color": "red",
+                    "value": 2
                   }
                 ]
               }
@@ -424,7 +432,8 @@ data:
               "showLegend": true,
               "displayMode": "list"
             }
-          }
+          },
+          "interval": "1m"
         },
         {
           "id": 2,
@@ -530,7 +539,8 @@ data:
                 "lineInterpolation": "stepAfter"
               }
             }
-          }
+          },
+          "interval": "1m"
         }
       ]
     }
