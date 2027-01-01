@@ -48,11 +48,11 @@ class Check(unittest.TestCase):
             (self.folder / name).write_text(value)
         self.sent = []
 
-    def check(self, ble=(HEARD, NOW), wifi=([], NOW), dry=False, seen=None):
+    def check(self, ble=(HEARD, NOW), wifi=({}, NOW), dry=False, seen=None):
         fakes = {"SETTINGS": str(self.folder), "DRY_RUN": dry, "bluetooth": lambda token: ble,
                  "barn_wifi": lambda devices: wifi, "fetch": lambda *a, **k: self.sent.append(a)}
         with mock.patch.dict(w, fakes):
-            return w["check"](NOW, 0, set() if seen is None else seen)
+            return w["check"](NOW, 0, {} if seen is None else seen)
 
     def test_sends_and_then_waits(self):
         said, quiet_until = self.check()
@@ -65,15 +65,30 @@ class Check(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_remembers_a_phone_that_has_moved_to_the_house(self):
-        seen = set()
-        self.check(ble=([], NOW), wifi=([NOW - 300], NOW), seen=seen)
+        seen = {}
+        self.check(ble=([], NOW), wifi=({"aa:01": NOW - 300}, NOW), seen=seen)
         self.assertEqual(self.check(seen=seen)[0], "")  # AeroMon no longer lists it at the barn
         self.assertEqual(self.sent, [])
 
     def test_old_data_is_not_judged(self):
         self.assertIn("Bluetooth record", self.check(ble=(HEARD, NOW - 600))[0])
-        self.assertIn("access point", self.check(wifi=([], NOW - 600))[0])
+        self.assertIn("access point", self.check(wifi=({}, NOW - 600))[0])
         self.assertEqual(self.sent, [])
+
+    def test_records_counts_with_the_write_token(self):
+        (self.folder / "write_token").write_text("wt")
+        self.check(ble=([], NOW), wifi=({"aa:01": NOW}, NOW))
+        url, data, headers = self.sent[0]
+        self.assertIn("bucket=barn-visitor", url)
+        self.assertEqual(data, b"barn_visitor heard=0i,ours=1i,alert=0i 1000000")
+        self.assertEqual(headers, {"Authorization": "Token wt"})
+
+    def test_a_failed_record_keeps_the_hour_of_quiet(self):
+        (self.folder / "write_token").write_text("wt")
+        with mock.patch.dict(w, {"record": mock.Mock(side_effect=OSError)}):
+            said, quiet_until = self.check(dry=True)
+        self.assertTrue(said.startswith("would send: "))
+        self.assertEqual(quiet_until, NOW + 3600)
 
     def test_missing_settings(self):
         (self.folder / "devices").unlink()
@@ -97,7 +112,7 @@ class Reading(unittest.TestCase):
                             ' {"mac": "aa:01", "ap_ip": "10.0.0.1", "last_seen": 2},'
                             ' {"mac": "bb:02", "ap_ip": "192.168.0.121", "last_seen": 3}]'}
         with mock.patch.dict(w, {"fetch": lambda url: answers[url[len(w["AEROMON"]):]]}):
-            self.assertEqual(w["barn_wifi"]({"aa:01"}), ([1], 5))
+            self.assertEqual(w["barn_wifi"]({"aa:01"}), ({"aa:01": 1}, 5))
 
 
 class Manifest(unittest.TestCase):

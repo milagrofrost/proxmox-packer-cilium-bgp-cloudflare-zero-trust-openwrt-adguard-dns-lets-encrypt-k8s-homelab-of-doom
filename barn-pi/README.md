@@ -26,7 +26,8 @@ The access point, radios, router and switch are set up by hand.
 Away from home, the cameras are at `cameras.frostbit.in`, behind the Google sign-in. The garage camera at the house is on `cameras.frostbit.in/home`.
 
 A visitor alert, [`barn-visitor`](../7-all-the-apps/barn-visitor.yaml), runs in the cluster: Bluetooth close
-by and none of our devices on the barn WiFi. It only logs until it is switched on.
+by and none of our devices on the barn WiFi. It only logs until it is switched on. Grafana, dashboard
+**Barn Visitor**, shows what it saw.
 
 Not covered yet: no video is kept (each snapshot replaces the last), and
 nothing watches the R7000 or the `.11` radio. No nightly check compares the Pi with the repo.
