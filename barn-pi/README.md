@@ -67,7 +67,7 @@ See what the watcher did with `journalctl -t barn-watch`.
 - **Camera login.** Make this once on a new Pi, as root, before deploying. It stays out of the repo:
   ```bash
   install -m 0600 /dev/null /etc/barn-cameras.env
-  nano /etc/barn-cameras.env    # two lines: CAMERA_USER='...' and CAMERA_PASSWORD='...'
+  nano /etc/barn-cameras.env    # CAMERA_USER, CAMERA_PASSWORD, TAPO_USER and TAPO_PASSWORD, each as NAME='...'
   ```
 - **A camera that is not answering** is logged: `journalctl -t camera-snapshots`.
 

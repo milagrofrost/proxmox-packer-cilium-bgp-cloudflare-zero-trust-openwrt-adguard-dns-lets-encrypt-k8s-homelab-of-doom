@@ -1,4 +1,4 @@
-# cameras: the barn's five cameras, live: a page for browsers and one picture for the TV.
+# cameras: the barn's six cameras, live: a page for browsers and one picture for the TV.
 #
 # TV (through Screen Hub, /api/show): {"tv": "tcl65", "video": "http://10.10.100.81/grid.m3u8"}
 # Browser: https://cameras.frostbit.in, behind the Cloudflare Access sign-in. It must stay behind it.
@@ -13,14 +13,15 @@
 # old copy.
 #
 # The "login" Secret comes from Google Secret Manager: cameras-login {"username": ..., "password": ...}.
-# After it changes: kubectl -n cameras rollout restart deploy/deploy
+# The Tapo (216) has its own camera account, set in the Tapo app: cameras-tapo-login, same shape.
+# After either changes: kubectl -n cameras rollout restart deploy/deploy
 apiVersion: v1
 kind: Namespace
 metadata:
   labels:
     app: cameras
   annotations:
-    catalog.frostbit.in/purpose: "Shows the five barn cameras live."
+    catalog.frostbit.in/purpose: "Shows the six barn cameras live."
   name: cameras
 ---
 apiVersion: external-secrets.io/v1
@@ -36,6 +37,20 @@ spec:
   target: {name: login, creationPolicy: Orphan}
   dataFrom:
   - extract: {key: cameras-login}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels: {app: cameras}
+  name: tapo-login
+  namespace: cameras
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: google}
+  # Orphan: removing this leaves the Secret in place.
+  target: {name: tapo-login, creationPolicy: Orphan}
+  dataFrom:
+  - extract: {key: cameras-tapo-login}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -60,11 +75,13 @@ data:
     from urllib.parse import quote
 
     CAMERAS = os.environ.get(
-        "CAMERAS", "192.168.0.211,192.168.0.212,192.168.0.213,192.168.0.214,192.168.0.215").split(",")
+        "CAMERAS", "192.168.0.211,192.168.0.212,192.168.0.213,192.168.0.214,192.168.0.215,192.168.0.216").split(",")
     # A camera is named after the end of its address: 192.168.0.215 is "215".
     IDS = [camera.rsplit(".", 1)[-1] for camera in CAMERAS]
     # The shape of each sensor. The substream is 704x480 whatever the shape, so the page stretches it back.
     SHAPES = {"211": 4 / 3, "212": 3 / 2}
+    # Tapo cameras use other stream addresses, and their sound is not AAC.
+    TAPO = {"216"}
     DIRECTORY = Path(os.environ.get("RUNTIME_DIRECTORY", "/tmp/cameras-grid"))
     PORT = int(os.environ.get("PORT", "8090"))
     PAGE = Path(__file__).with_name("page.html")
@@ -73,9 +90,12 @@ data:
 
 
     def address(camera):
-        """subtype=1 is the camera's low-resolution substream: H.264 video and AAC sound."""
-        login = "%s:%s" % (quote(os.environ["CAM_USER"], safe=""), quote(os.environ["CAM_PASS"], safe=""))
-        return "rtsp://%s@%s:554/cam/realmonitor?channel=1&subtype=1" % (login, camera)
+        """The camera's low-resolution substream: subtype=1, or stream2 on a Tapo."""
+        tapo = camera.rsplit(".", 1)[-1] in TAPO
+        user, password = ("TAPO_USER", "TAPO_PASS") if tapo else ("CAM_USER", "CAM_PASS")
+        login = "%s:%s" % (quote(os.environ[user], safe=""), quote(os.environ[password], safe=""))
+        path = "stream2" if tapo else "cam/realmonitor?channel=1&subtype=1"
+        return "rtsp://%s@%s:554/%s" % (login, camera, path)
 
 
     def rtsp(camera):
@@ -91,7 +111,8 @@ data:
 
 
     def camera_command(number):
-        """One camera as it comes, picture and sound copied, so it costs next to no CPU."""
+        """One camera as it comes, picture and sound copied, so it costs next to no CPU. A Tapo's sound
+        is converted to AAC, which browsers can play."""
         if os.environ.get("TEST_PATTERN"):  # no cameras needed, to try the page
             source = ["-re", "-f", "lavfi", "-i", "testsrc2=size=704x480:rate=10",
                       "-re", "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=8000" % (300 + 150 * number)]
@@ -99,6 +120,8 @@ data:
         else:
             source = ["-fflags", "+genpts", *rtsp(CAMERAS[number])]
             codecs = ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]
+            if IDS[number] in TAPO:
+                codecs += ["-c:a", "aac"]
         return ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *source, *codecs,
                 *hls("cam" + IDS[number])]
 
@@ -602,7 +625,7 @@ spec:
   template:
     metadata:
       labels: {app: cameras}
-      annotations: {script-version: "2"}
+      annotations: {script-version: "3"}
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 1000}
@@ -618,6 +641,10 @@ spec:
           valueFrom: {secretKeyRef: {name: login, key: username}}
         - name: CAM_PASS
           valueFrom: {secretKeyRef: {name: login, key: password}}
+        - name: TAPO_USER
+          valueFrom: {secretKeyRef: {name: tapo-login, key: username}}
+        - name: TAPO_PASS
+          valueFrom: {secretKeyRef: {name: tapo-login, key: password}}
         ports:
         - {containerPort: 8090}
         readinessProbe:
