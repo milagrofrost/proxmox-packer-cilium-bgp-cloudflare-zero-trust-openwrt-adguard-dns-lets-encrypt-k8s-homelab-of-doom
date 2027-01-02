@@ -1,5 +1,5 @@
-# Deploys the Raspberry Pi's backup and watch scripts, cron jobs and the photo exclude list, using the
-# files in this repo as they are. Run it as a dry run first: if the Pi already matches the repo it
+# Deploys the Raspberry Pi's backup and watch scripts, cron jobs, the photo exclude list and the Avi-on
+# lights bridge, using the files in this repo as they are. Run it as a dry run first: if the Pi already matches the repo it
 # reports changed=0.
 #
 # From a checkout:   ansible-playbook -i PI_ADDRESS, -u YOUR_USER pi/deploy.yml --check --diff
@@ -8,6 +8,9 @@
 #
 # The snapshots use rsync-time-backup, which is third party and is not copied here: install it as
 # /usr/local/sbin/rsync_tmbackup.sh first (see pi/README.md). The playbook stops if it is missing.
+#
+# The lights bridge needs its settings file on the Pi first (see pi/README.md). No Avi-on lights? Add
+# -e deploy_avionmqtt=false.
 #
 # No Semaphore on this Pi? Add  -e deploy_semaphore_backup=false  to skip its backup script and cron job.
 #
@@ -18,11 +21,15 @@
 #
 # The same dry run also looks for scripts, cron jobs and service units on the Pi that nothing here
 # installs (see ../ansible/README.md). known_files below is the list of what belongs there.
-- name: Deploy the Pi's backup and watch scripts
+- name: Deploy the Pi's scripts and services
   hosts: all
   become: true
   vars:
     deploy_semaphore_backup: true
+    deploy_avionmqtt: true
+    avion_user: frost
+    avion_venv: "/home/{{ avion_user }}/avionmqtt-venv"
+    avion_site_packages: "{{ avion_venv }}/lib/python3.11/site-packages"
     fail_on_drift: false
     # Every file that belongs in the places the stray-file check looks. Add a file here when you
     # add it to this playbook, or with a reason if it is on the Pi on purpose but not installed here.
@@ -40,11 +47,11 @@
       - /etc/cron.d/homelab-health
       - /etc/cron.d/photos-backup
       - /etc/cron.d/semaphore-backup
+      - /etc/systemd/system/avionmqtt.service
       # Not installed by this playbook, and why
       - /usr/local/sbin/rsync_tmbackup.sh                       # third party, see pi/README.md
       - /etc/systemd/system/semaphore.service                   # installed by semaphore/install.sh
       - /etc/systemd/system/semaphore.service.d/telegram.conf   # turns on Semaphore's Telegram alerts
-      - /etc/systemd/system/avionmqtt.service                   # the Avi-on lights bridge; not in the repo yet
       - /root/do-upgrade.sh                                     # one-off apt upgrade helper; not in the repo
       - /root/usb-clean.sh                                      # one-off cleanup of old backups, already run
       - /etc/systemd/system/getty@tty1.service.d/noclear.conf   # Raspberry Pi OS default: keeps console text after login
@@ -145,10 +152,17 @@
       when: deploy_semaphore_backup | bool
       register: drift_sem_cron
 
+    # The Avi-on (HALO Home) Bluetooth lights bridge. Its settings file stays on the Pi.
+    - name: Install the Avi-on lights bridge
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/avionmqtt/tasks.yml"
+      when: deploy_avionmqtt | bool
+
     - name: Fail if the host differs from the repo (drift check only)
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/fail-on-drift.yml"
       vars:
-        drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron, drift_age, drift_sem_offsite] }}"
+        drift_results: "{{ [drift_scripts, drift_dir, drift_exclude, drift_cron, drift_sem_script, drift_sem_cron, drift_age, drift_sem_offsite,
+                            drift_avion_apt | default({}), drift_avion_pip | default({}), drift_avion_patch | default({}),
+                            drift_avion_unit | default({}), drift_avion_service | default({})] }}"
 
     - name: Look for files on the Pi that this repo doesn't install
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../ansible/unmanaged-files.yml"

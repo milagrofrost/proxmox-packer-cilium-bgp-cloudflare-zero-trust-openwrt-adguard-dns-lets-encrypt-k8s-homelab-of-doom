@@ -1,0 +1,91 @@
+# Installs the Avi-on lights bridge. Included by ../deploy.yml. See ../README.md.
+- name: Look for the bridge's settings
+  ansible.builtin.stat:
+    path: "/home/{{ avion_user }}/avionmqtt/settings.yaml"
+  register: avion_settings
+
+- name: Stop if the bridge's settings are missing
+  ansible.builtin.assert:
+    that: avion_settings.stat.exists
+    fail_msg: "Create avionmqtt/settings.yaml first (see pi/README.md), or add -e deploy_avionmqtt=false."
+
+- name: Install what the bridge needs from the OS
+  ansible.builtin.apt:
+    name: [bluez, patch, python3-venv]
+    state: present
+  register: drift_avion_apt
+
+- name: Install the bridge's Python packages
+  ansible.builtin.pip:
+    virtualenv: "{{ avion_venv }}"
+    virtualenv_command: python3 -m venv
+    name:
+      - aiohappyeyeballs==2.7.1
+      - aiohttp==3.14.5
+      - aiomqtt==2.5.1
+      - aiorun==2025.1.1
+      - aiosignal==1.4.0
+      - attrs==26.1.0
+      - avionhttp==2.0.9
+      - avionmesh==2.0.11
+      - avionmqtt==2.0.9
+      - bleak==3.1.0
+      - cffi==2.1.1
+      - cryptography==51.0.1
+      - dbus-fast==5.2.0
+      - frozenlist==1.8.0
+      - idna==3.21
+      - multidict==7.2.1
+      - paho-mqtt==2.2.0
+      - propcache==0.5.4
+      - pycparser==3.12
+      - PyYAML==6.0.4
+      - recsrmesh==0.3.0
+      - typing_extensions==4.16.0
+      - yarl==1.25.1
+  become_user: "{{ avion_user }}"
+  register: drift_avion_pip
+
+# A dry run on a Pi without the bridge has no files to patch yet, and no service to look at.
+- name: Look for the installed packages
+  ansible.builtin.stat:
+    path: "{{ avion_site_packages }}/avionmesh/mesh_handler.py"
+  register: avion_installed
+
+- name: Apply the local patches
+  ansible.posix.patch:
+    src: "{{ playbook_dir }}/avionmqtt/{{ item }}"
+    basedir: "{{ avion_site_packages }}"
+    strip: 1
+  loop:
+    - mqtt-state.patch
+    - mesh-link-check.patch
+  become_user: "{{ avion_user }}"
+  when: avion_installed.stat.exists
+  register: drift_avion_patch
+
+- name: Install the bridge's service
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/avionmqtt/avionmqtt.service"
+    dest: /etc/systemd/system/avionmqtt.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: drift_avion_unit
+
+- name: Start the bridge, now and at boot
+  ansible.builtin.systemd:
+    name: avionmqtt
+    enabled: true
+    state: started
+    daemon_reload: "{{ drift_avion_unit is changed }}"
+  when: not (ansible_check_mode and not avion_installed.stat.exists)
+  register: drift_avion_service
+
+- name: Restart the bridge after a change
+  ansible.builtin.systemd:
+    name: avionmqtt
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - drift_avion_pip is changed or drift_avion_patch is changed or drift_avion_unit is changed

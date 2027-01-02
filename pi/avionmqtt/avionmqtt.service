@@ -1,0 +1,14 @@
+[Unit]
+Description=avionmqtt (Avi-on / HALO Home BLE mesh to MQTT)
+After=network-online.target bluetooth.service
+Wants=network-online.target bluetooth.service
+
+[Service]
+Type=simple
+User=frost
+ExecStart=/home/frost/avionmqtt-venv/bin/avionmqtt -s /home/frost/avionmqtt/settings.yaml --log=INFO
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
