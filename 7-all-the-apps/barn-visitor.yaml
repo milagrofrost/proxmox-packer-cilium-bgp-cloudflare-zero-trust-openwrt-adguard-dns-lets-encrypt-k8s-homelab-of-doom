@@ -2,9 +2,9 @@
 # devices on the barn's WiFi. Once a minute it reads the barn Pi's Bluetooth record from InfluxDB and the
 # barn access point's clients from AeroMon, and calls a Home Assistant webhook.
 #
-# An alert needs one Bluetooth device heard in 3 of the last 10 minutes, at any signal, and none of our
-# devices on the barn WiFi in the last 15 minutes. Signal isn't used: at -70 dBm or stronger, most of our
-# own visits didn't count. One alert, then quiet for an hour. It doesn't judge when the barn's
+# An alert needs one Bluetooth device heard better than -90 dBm in 3 of the last 10 minutes, and none of our
+# devices on the barn WiFi in the last 15 minutes. The limit only drops the faintest: at -70 dBm, most of
+# our own visits didn't count, and with no limit there were about three times as many alerts. One alert, then quiet for an hour. It doesn't judge when the barn's
 # Bluetooth rows or AeroMon's last poll of the barn access point are old: with the link down, our own
 # phones would look absent. A visit during an outage doesn't alert.
 #
@@ -88,6 +88,7 @@ data:
     BARN_AP = os.environ.get("BARN_AP", "192.168.0.121")
 
     NEEDED, WINDOW = 3, 10 * 60  # minutes one device is heard, out of the last ten
+    FLOOR_DBM = -90  # only readings better than this count
     OURS_WITHIN = 15 * 60
     QUIET = 60 * 60
     BLE_STALE, AP_STALE = 5 * 60, 3 * 60
@@ -150,8 +151,8 @@ data:
     def bluetooth(token):
         """((address, time) of each minute a device was heard, when the watcher last reported)"""
         start = 'from(bucket: "speedtest") |> range(start: -%ds)' % WINDOW
-        seen = sightings(token, start + ' |> filter(fn: (r) => r._measurement == "ble_seen" and r._field == "rssi_max")'
-                         ' |> group() |> keep(columns: ["_time", "mac"])')
+        seen = sightings(token, start + ' |> filter(fn: (r) => r._measurement == "ble_seen" and r._field == "rssi_max"'
+                         ' and r._value > %d) |> group() |> keep(columns: ["_time", "mac"])' % FLOOR_DBM)
         alive = times(token, start + ' |> filter(fn: (r) => r._measurement == "ble_scanner" and r._field == "devices")'
                       ' |> last() |> group() |> keep(columns: ["_time"])')
         return seen, max(alive, default=0)
@@ -246,7 +247,7 @@ spec:
       labels:
         app: barn-visitor
       annotations:
-        checksum/script: "930146a3916220ae"
+        checksum/script: "28bb8507b7575757"
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
