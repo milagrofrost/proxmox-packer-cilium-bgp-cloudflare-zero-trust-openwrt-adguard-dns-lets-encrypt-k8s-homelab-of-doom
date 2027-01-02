@@ -50,3 +50,20 @@ Times are the Pi's own clock.
   It also runs as a [Semaphore](../semaphore/README.md) Ansible template. It stops if `rsync_tmbackup.sh`
   isn't installed.
 - **Keep the Pi and the repo in step.** Change the file here, then deploy it, or copy it to the Pi by hand.
+
+## Avi-on lights bridge
+
+[`avionmqtt`](avionmqtt/) connects Avi-on (HALO Home) Bluetooth lights to the MQTT broker, so Home
+Assistant sees them as ordinary lights. It runs on the Pi as `avionmqtt.service`, from a virtualenv in
+`/home/frost/avionmqtt-venv`, and `deploy.yml` installs it with pinned package versions.
+
+- **Settings first.** Copy [`settings.example.yaml`](avionmqtt/settings.example.yaml) to
+  `/home/frost/avionmqtt/settings.yaml`, fill in the Avi-on account and `chmod 600` it. The playbook stops
+  without it.
+- **Two local patches** are applied to the installed packages:
+  [`mqtt-state.patch`](avionmqtt/mqtt-state.patch) (every published state carries `state`, and current
+  Home Assistant discovery fields) and [`mesh-link-check.patch`](avionmqtt/mesh-link-check.patch)
+  (reconnects within seconds when the Bluetooth link drops, instead of on the next command). When you
+  change a package version, check that both still apply.
+- **Lights not responding?** `journalctl -u avionmqtt` (its times are the Pi's own clock).
+

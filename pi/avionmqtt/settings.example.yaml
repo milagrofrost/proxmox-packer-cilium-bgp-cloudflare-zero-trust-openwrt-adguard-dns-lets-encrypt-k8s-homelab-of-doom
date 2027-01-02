@@ -1,0 +1,22 @@
+# The bridge's settings. Copy to /home/frost/avionmqtt/settings.yaml on the Pi, fill in the Avi-on
+# (HALO Home) account, and keep it readable only by that user (chmod 600). The playbook never writes
+# it: the real file holds a password and this repo is public.
+avion:
+    email: YOUR_AVION_EMAIL
+    password: YOUR_AVION_PASSWORD
+
+mqtt:
+    host: 10.10.200.232
+
+devices:
+    import: true
+groups:
+    import: true
+
+capabilities_overrides:
+  dimming:
+    - 135
+    - 136
+  color_temp:
+    - 135
+    - 136

@@ -1,0 +1,65 @@
+--- a/avionmqtt/Mqtt.py
++++ b/avionmqtt/Mqtt.py
+@@ -12,6 +12,9 @@
+     def __init__(self, mqtt: aiomqtt.Client) -> None:
+         super().__init__()
+         self.mqtt = mqtt
++        # Last known state per avid, merged so every published state carries "state"
++        # (HA's JSON light schema raises KeyError on a payload without it).
++        self.states: dict[int, dict] = {}
+ 
+     async def _register(self, use_single_device: bool, entity: dict):
+         product_id = entity["product_id"]
+@@ -22,13 +25,12 @@
+         # https://www.home-assistant.io/integrations/light.mqtt/
+         config = {
+             "component": "light",
+-            "object_id": f"avid_{avid}",
++            "default_entity_id": f"light.avid_{avid}",
+             "unique_id": pid,
+             "schema": "json",
+             "payload_off": "OFF",
+             "payload_on": "ON",
+-            "brightness": product_id in CAPABILITIES["dimming"],
+-            "color_mode": product_id in CAPABILITIES["color_temp"],
++            "brightness": product_id in CAPABILITIES["dimming"] or product_id in CAPABILITIES["color_temp"],
+             "effect": False,
+             "retain": False,
+             "state_topic": f"hmd/light/avid/{avid}/state",
+@@ -52,6 +54,10 @@
+             config["color_temp_kelvin"] = True
+             config["min_kelvin"] = 2700
+             config["max_kelvin"] = 5000
++        elif product_id in CAPABILITIES["dimming"]:
++            config["supported_color_modes"] = ["brightness"]
++        else:
++            config["supported_color_modes"] = ["onoff"]
+ 
+         await self.mqtt.publish(
+             f"homeassistant/light/avid_{avid}/config",
+@@ -137,15 +143,20 @@
+         # TODO: Only send update if we've actually registered this device
+         avid = message["avid"]
+         state_topic = f"hmd/light/avid/{avid}/state"
++        current = self.states.setdefault(avid, {})
+         if "brightness" in message:
+             brightness = message["brightness"]
+-            payload = {
+-                "state": "ON" if brightness != 0 else "OFF",
+-                "brightness": brightness,
+-            }
++            current["state"] = "ON" if brightness != 0 else "OFF"
++            current["brightness"] = brightness
+         elif "color_temp" in message:
+-            payload = {"color_temp": message["color_temp"]}
++            current["color_temp"] = message["color_temp"]
++            current["color_mode"] = "color_temp"
+         else:
+             return
++        if "state" not in current:
++            # On/off not known yet: keep the colour temp and send it with the next brightness report.
++            logger.debug(f"mqtt: holding color_temp for {avid} until state is known")
++            return
++        payload = dict(current)
+         logger.info(f"mqtt: publishing status to {state_topic}: {payload}")
+         await self.mqtt.publish(state_topic, json.dumps(payload), retain=True)

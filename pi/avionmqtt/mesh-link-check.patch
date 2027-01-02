@@ -1,0 +1,42 @@
+--- a/avionmesh/mesh_handler.py
++++ b/avionmesh/mesh_handler.py
+@@ -26,6 +26,9 @@
+ logger = logging.getLogger(__name__)
+ BLE_RETRY_INTERVAL = 10
+ BLE_CONNECT_TIMEOUT = 30
++# Local patch: notice a dropped link before the next command needs it
++BLE_LINK_CHECK_INTERVAL = 5
++MESH_KEEPALIVE_INTERVAL = 5 * 60
+ 
+ 
+ async def mac_ordered_by_rssi(scanner: BleakScanner):
+@@ -100,6 +103,7 @@
+                     tg.create_task(mesh_status_listener(mesh, status_queue))
+                     tg.create_task(mesh_command_processor(mesh, command_queue))
+                     tg.create_task(mesh_set_network_time(mesh))
++                    tg.create_task(mesh_link_watchdog(ble_client))
+ 
+         except TimeoutError:
+             logger.warning("BLE operation timed out")
+@@ -124,12 +128,20 @@
+     while True:
+         try:
+             await mesh.set_network_time()
+-            await asyncio.sleep(60 * 60 * 24)
++            await asyncio.sleep(MESH_KEEPALIVE_INTERVAL)
+         except asyncio.CancelledError:
+             logger.info("Mesh set network time cancelled")
+             raise
+ 
+ 
++async def mesh_link_watchdog(ble_client: BleakClient):
++    """Local patch: force a reconnect as soon as the BLE link is gone."""
++    while ble_client.is_connected:
++        await asyncio.sleep(BLE_LINK_CHECK_INTERVAL)
++    logger.warning("BLE link check: connection lost")
++    raise BleakError("connection lost")
++
++
+ async def mesh_status_listener(mesh: Mesh, status_queue: asyncio.Queue):
+     """Subscribe to mesh status updates and forward to MQTT."""
+     try:
