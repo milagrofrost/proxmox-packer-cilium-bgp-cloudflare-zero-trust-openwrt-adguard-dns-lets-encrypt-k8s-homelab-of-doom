@@ -347,7 +347,7 @@ data:
                 "type": "influxdb",
                 "uid": "influxdb"
               },
-              "query": "from(bucket: \"barn-visitor\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"barn_visitor\") \n  |> filter(fn: (r) => r._field == \"alert\" and r._value == 1)",
+              "query": "from(bucket: \"barn-visitor\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"barn_visitor\") \n  |> filter(fn: (r) => r._field == \"alert\" and r._value == 1)\n  |> map(fn: (r) => ({_time: r._time, text: \"Alert: a device stayed, none of ours\"}))",
               "refId": "alerts"
             }
           }
