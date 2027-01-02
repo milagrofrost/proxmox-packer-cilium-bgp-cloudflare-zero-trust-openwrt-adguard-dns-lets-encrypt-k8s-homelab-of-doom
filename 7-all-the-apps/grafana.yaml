@@ -438,7 +438,7 @@ data:
         {
           "id": 2,
           "type": "timeseries",
-          "title": "Bluetooth devices heard each minute, at any signal",
+          "title": "Bluetooth devices heard each minute, better than -90 dBm",
           "gridPos": {
             "h": 7,
             "w": 24,
@@ -455,7 +455,7 @@ data:
                 "type": "influxdb",
                 "uid": "influxdb"
               },
-              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and r._field == \"rssi_max\")\n  |> group()\n  |> aggregateWindow(every: 1m, fn: count, createEmpty: true)",
+              "query": "from(bucket: \"speedtest\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"ble_seen\" and r._field == \"rssi_max\" and r._value > -90)\n  |> group()\n  |> aggregateWindow(every: 1m, fn: count, createEmpty: true)",
               "refId": "A"
             }
           ],
